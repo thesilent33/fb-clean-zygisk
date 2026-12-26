@@ -98,12 +98,12 @@ public final class MenuDialogHook {
             @Override public void onActivityDestroyed(Activity a) {}
 
             private void maybeAttach(Activity act) {
+                if (mainTabListener != null) {
+                    mainTabListener.onMainTabReady(act);
+                }
                 String name = act.getClass().getName();
                 if (name.endsWith(".FbMainTabActivity") || name.endsWith("FbMainTabActivity")) {
                     Log.i(TAG, "FbMainTabActivity detected, scheduling menu trigger attachment");
-                    if (mainTabListener != null) {
-                        mainTabListener.onMainTabReady(act);
-                    }
                     scheduleAttachTrigger(act, 1200L);
                     scheduleAttachTrigger(act, 3500L);
                 }

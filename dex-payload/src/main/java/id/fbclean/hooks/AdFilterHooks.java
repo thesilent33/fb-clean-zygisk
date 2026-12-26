@@ -26,15 +26,17 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Phase 2 Ad & Feed Filtering Engine.
  *
- * Installs surgical, cursor-preserving hooks on Facebook's unobfuscated GraphService & Pando
- * tree list funnels (TreeJNI.filterNullArrayEntries + Pando TreeJNI.getTreeList variants),
- * classifying items via standard GraphQL field hash codes (Java String.hashCode) and __typename
- * against all 13 toggles + keyword filters in {@link ModConfig}.
+ * Covers both batch and single-edge/CSR delivery paths:
+ * 1. GraphService batch funnel: TreeJNI.filterNullArrayEntries(TreeJNI[])
+ * 2. Pando batch funnel: com.facebook.pando.TreeJNI list getters
+ * 3. NewsFeed CSR / streaming collection funnel (resolved via DexKit feed_unit_edge):
+ *    - addNewEdgeToCollection(..., GraphQLFeedUnitEdge, ...) -> skip inserting blocked edges
+ *    - Hpn() / FeedUnitEdgeStore ImmutableList getters -> scrub cached CSR edges before UI render
  */
 public final class AdFilterHooks {
     private static final String TAG = "FBClean";
 
-    // GraphService TreeJNI field IDs (verified equal to Java String.hashCode() on FB 590.1.0.55.111)
+    // GraphService TreeJNI field IDs (equal to Java String.hashCode())
     private static final int FIELD_CATEGORY = 50511102;            // "category"
     private static final int FIELD_NODE = 3386882;                 // "node"
     private static final int FIELD_SPONSORED_DATA = -132939024;    // "sponsored_data"
@@ -46,6 +48,7 @@ public final class AdFilterHooks {
     private static final int FIELD_MESSAGE = 954925063;            // "message"
     private static final int FIELD_TITLE = 110371416;              // "title"
     private static final int FIELD_TEXT = 3556653;                 // "text"
+    private static final int FIELD_TRACKING = 1270488759;          // "tracking"
     private static final int FIELD_SPONSORED_IMPR_URL = 1834290687;// "sponsored_impression_url"
     private static final int FIELD_BOOSTED_COMPONENT = -1247416192;// "boosted_component"
 
@@ -57,12 +60,14 @@ public final class AdFilterHooks {
     };
 
     private final ConfigStore configStore;
-    private final AtomicBoolean installed = new AtomicBoolean(false);
+    private final AtomicBoolean installedCore = new AtomicBoolean(false);
+    private final AtomicBoolean installedCsr = new AtomicBoolean(false);
     private final AtomicInteger activeHookCount = new AtomicInteger(0);
     private final AtomicLong totalBlockedCount = new AtomicLong(0);
+    private final AtomicInteger allowedSampleLogs = new AtomicInteger(0);
     private final Map<BlockReason, AtomicLong> reasonCounters = new EnumMap<>(BlockReason.class);
 
-    // Cached reflection handles for zero-overhead per-item inspection
+    // Cached reflection handles
     private volatile Class<?> gsTreeJniClass;
     private volatile Method gsGetTypeName;
     private volatile Method gsHasFieldInt;
@@ -70,8 +75,17 @@ public final class AdFilterHooks {
     private volatile Method gsGetBoolInt;
     private volatile Method gsGetTreeInt;
 
+    private volatile Class<?> baseModelWithTreeClass;
+    private volatile Method baseGetCachedStringInt;
+    private volatile Method baseGetCachedVirtualModelInt;
+
     private volatile Class<?> feedUnitEdgeClass;
     private volatile Method edgeGetCategory;
+    private volatile Method edgeGetNode;
+    private volatile Method edgeGetTracking;
+
+    private volatile Class<?> graphQLStoryClass;
+    private volatile Method storyGetSponsoredData;
 
     private volatile Class<?> pandoTreeJniClass;
     private volatile Method pandoHasFieldStr;
@@ -131,28 +145,33 @@ public final class AdFilterHooks {
         if (counter != null) counter.incrementAndGet();
     }
 
-    /**
-     * Installs Phase 2 hooks once Facebook's live ClassLoader has mounted the secondary DEXes.
-     */
     public synchronized void onTargetsResolved(ClassLoader cl, DexCacheSchema cache) {
         if (cl == null) return;
-        if (installed.get()) return;
 
-        if (!resolveReflectionHandles(cl)) {
-            Log.w(TAG, "AdFilterHooks: TreeJNI not yet visible in ClassLoader; will retry on FbMainTabActivity");
-            return;
+        if (!installedCore.get()) {
+            if (!resolveReflectionHandles(cl)) {
+                Log.w(TAG, "AdFilterHooks: TreeJNI not yet visible in ClassLoader; will retry on first Activity");
+                return;
+            }
+            int hooked = 0;
+            if (installGraphServiceFunnelHook()) hooked++;
+            hooked += installPandoFunnelHooks();
+            if (hooked > 0) {
+                installedCore.set(true);
+                activeHookCount.addAndGet(hooked);
+            }
         }
 
-        int hooked = 0;
-        if (installGraphServiceFunnelHook()) hooked++;
-        hooked += installPandoFunnelHooks();
-
-        if (hooked > 0) {
-            installed.set(true);
-            activeHookCount.set(hooked);
-            Log.i(TAG, "AdFilterHooks ACTIVE: " + hooked + " funnel hooks installed ("
-                    + configStore.getConfig().countEnabledAdToggles() + "/13 toggles enabled)");
+        if (installedCore.get() && !installedCsr.get() && cache != null) {
+            int csrHooked = installCsrCollectionHooks(cl, cache);
+            if (csrHooked > 0) {
+                installedCsr.set(true);
+                activeHookCount.addAndGet(csrHooked);
+            }
         }
+
+        Log.i(TAG, "AdFilterHooks ACTIVE: " + activeHookCount.get() + " hooks ("
+                + configStore.getConfig().countEnabledAdToggles() + "/13 toggles enabled)");
     }
 
     private boolean resolveReflectionHandles(ClassLoader cl) {
@@ -168,8 +187,24 @@ public final class AdFilterHooks {
         }
 
         try {
+            baseModelWithTreeClass = cl.loadClass("com.facebook.graphql.modelutil.BaseModelWithTree");
+            baseGetCachedStringInt = baseModelWithTreeClass.getMethod("getCachedString", int.class);
+            baseGetCachedVirtualModelInt = baseModelWithTreeClass.getMethod("getCachedVirtualModel", int.class);
+        } catch (Throwable ignored) {
+        }
+
+        try {
             feedUnitEdgeClass = cl.loadClass("com.facebook.graphql.model.GraphQLFeedUnitEdge");
             edgeGetCategory = feedUnitEdgeClass.getMethod("Crs");
+            edgeGetNode = feedUnitEdgeClass.getMethod("A03");
+            edgeGetTracking = feedUnitEdgeClass.getMethod("CwO");
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            graphQLStoryClass = cl.loadClass("com.facebook.graphql.model.GraphQLStory");
+            // On 590.1.0.55.111, A0N() returns sponsored_data (field hash -132939024)
+            storyGetSponsoredData = graphQLStoryClass.getMethod("A0N");
         } catch (Throwable ignored) {
         }
 
@@ -191,11 +226,122 @@ public final class AdFilterHooks {
     }
 
     /**
-     * Phase 2a/2b/2c primary hook:
-     * TreeJNI.filterNullArrayEntries(TreeJNI[]) sits underneath getTreeList, getPaginableTreeList,
-     * getPandoConnectionTreeList, and BaseModelWithTree list getters—so filtering here preserves
-     * PaginationMetadata cursors cleanly across NewsFeed, Profile, Search, Marketplace, and Reels.
+     * Hooks single-edge CSR insertion (`addNewEdgeToCollection`) and live/store `ImmutableList`
+     * getters discovered via DexKit's `feed_unit_edge` candidates.
      */
+    private int installCsrCollectionHooks(ClassLoader cl, DexCacheSchema cache) {
+        if (feedUnitEdgeClass == null || immutableListCopyOf == null) return 0;
+        List<String> candidates = cache.classes.get("feed_unit_edge");
+        if (candidates == null || candidates.isEmpty()) return 0;
+
+        int hooked = 0;
+        for (String desc : candidates) {
+            String className = descriptorToClassName(desc);
+            if (className == null) continue;
+            try {
+                Class<?> cls = cl.loadClass(className);
+                for (Method m : cls.getDeclaredMethods()) {
+                    String name = m.getName();
+                    Class<?> ret = m.getReturnType();
+                    Class<?>[] params = m.getParameterTypes();
+
+                    // 1. Live NewsFeed single-edge insertion: addNewEdgeToCollection(Builder, GraphQLFeedUnitEdge, ...) -> boolean
+                    if ("addNewEdgeToCollection".equals(name)
+                            && ret == boolean.class
+                            && params.length >= 2
+                            && params[1] == feedUnitEdgeClass) {
+                        Method bk = NativeBridge.hook(m, (thiz, args, orig) -> {
+                            if (args != null && args.length >= 2 && args[1] != null
+                                    && !Boolean.TRUE.equals(IN_FILTER.get())) {
+                                ModConfig cfg = configStore.getConfig();
+                                if (cfg != null) {
+                                    IN_FILTER.set(Boolean.TRUE);
+                                    try {
+                                        BlockReason r = classifyGraphServiceItem(args[1], cfg);
+                                        if (r.isBlocked()) {
+                                            recordBlocked(r);
+                                            logBlockedSample(r, args[1], "CSR-insert");
+                                            return Boolean.FALSE;
+                                        }
+                                        logAllowedSample(args[1], "CSR-insert");
+                                    } finally {
+                                        IN_FILTER.set(Boolean.FALSE);
+                                    }
+                                }
+                            }
+                            return orig.invoke(thiz, args);
+                        });
+                        if (bk != null) {
+                            hooked++;
+                            Log.i(TAG, "Hooked CSR insert: " + className + "." + name);
+                        }
+                    }
+
+                    // 2. Live NewsFeed collection snapshot getter (0-arg -> ImmutableList) & FeedUnitEdgeStore loader
+                    boolean isSnapshotGetter = "Hpn".equals(name) && params.length == 0
+                            && "com.google.common.collect.ImmutableList".equals(ret.getName());
+                    boolean isEdgeStoreLoader = ("A0A".equals(name) || "A04".equals(name))
+                            && "com.google.common.collect.ImmutableList".equals(ret.getName())
+                            && params.length >= 2;
+                    if (isSnapshotGetter || isEdgeStoreLoader) {
+                        Method bk = NativeBridge.hook(m, (thiz, args, orig) -> {
+                            Object res = orig.invoke(thiz, args);
+                            if (!(res instanceof List) || Boolean.TRUE.equals(IN_FILTER.get())) {
+                                return res;
+                            }
+                            List<?> list = (List<?>) res;
+                            if (list.isEmpty()) return res;
+                            ModConfig cfg = configStore.getConfig();
+                            if (cfg == null) return res;
+
+                            IN_FILTER.set(Boolean.TRUE);
+                            try {
+                                return filterFeedEdgeImmutableList(list, cfg, className + "." + name);
+                            } catch (Throwable t) {
+                                return res;
+                            } finally {
+                                IN_FILTER.set(Boolean.FALSE);
+                            }
+                        });
+                        if (bk != null) {
+                            hooked++;
+                            Log.i(TAG, "Hooked CSR list getter: " + className + "." + name);
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "CSR candidate inspect failed for " + className + ": " + t.getMessage());
+            }
+        }
+        return hooked;
+    }
+
+    private Object filterFeedEdgeImmutableList(List<?> list, ModConfig cfg, String tag) throws Throwable {
+        Object first = list.get(0);
+        if (first == null || !gsTreeJniClass.isInstance(first)) return list;
+
+        int len = list.size();
+        List<Object> kept = null;
+        for (int i = 0; i < len; i++) {
+            Object item = list.get(i);
+            if (item == null) continue;
+            BlockReason r = classifyGraphServiceItem(item, cfg);
+            if (r.isBlocked()) {
+                recordBlocked(r);
+                if (kept == null) {
+                    kept = new ArrayList<>(len - 1);
+                    for (int j = 0; j < i; j++) kept.add(list.get(j));
+                }
+                logBlockedSample(r, item, tag);
+            } else {
+                if (kept != null) kept.add(item);
+                logAllowedSample(item, tag);
+            }
+        }
+        if (kept == null) return list;
+        return immutableListCopyOf.invoke(null, kept);
+    }
+
     private boolean installGraphServiceFunnelHook() {
         try {
             Class<?> treeArrayClass = Array.newInstance(gsTreeJniClass, 0).getClass();
@@ -231,9 +377,6 @@ public final class AdFilterHooks {
         return false;
     }
 
-    /**
-     * Secondary hook for Pando-backed feeds (modern Reels / Marketplace / Search lists).
-     */
     private int installPandoFunnelHooks() {
         if (pandoTreeJniClass == null || immutableListCopyOf == null) return 0;
         int count = 0;
@@ -279,7 +422,6 @@ public final class AdFilterHooks {
     }
 
     private Object filterGraphServiceArray(Object arr, int len, ModConfig cfg) throws Throwable {
-        // Fast probe on first non-null item: skip non-feed metadata arrays immediately (e.g. actors, styles, reactions)
         Object first = null;
         for (int i = 0; i < len; i++) {
             first = Array.get(arr, i);
@@ -304,14 +446,14 @@ public final class AdFilterHooks {
                         if (prev != null) kept.add(prev);
                     }
                 }
-                logBlockedSample(reason, item);
-            } else if (kept != null) {
-                kept.add(item);
+                logBlockedSample(reason, item, "TreeJNI[]");
+            } else {
+                if (kept != null) kept.add(item);
             }
         }
 
         if (kept == null) {
-            return arr;  // zero allocations when nothing in this array was blocked
+            return arr;
         }
 
         Class<?> componentType = arr.getClass().getComponentType();
@@ -381,7 +523,7 @@ public final class AdFilterHooks {
 
         if (isFeedEdge) {
             category = readEdgeCategory(item);
-            node = safeGsGetTree(item, FIELD_NODE);
+            node = readEdgeNode(item);
         } else if (upperItemType.endsWith("EDGE")) {
             node = safeGsGetTree(item, FIELD_NODE);
         }
@@ -468,7 +610,34 @@ public final class AdFilterHooks {
         return Surface.NEWS_FEED;
     }
 
+    private Object readEdgeNode(Object edge) {
+        if (edgeGetNode != null && feedUnitEdgeClass != null && feedUnitEdgeClass.isInstance(edge)) {
+            try {
+                Object n = edgeGetNode.invoke(edge);
+                if (n != null) return n;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (baseGetCachedVirtualModelInt != null && baseModelWithTreeClass != null
+                && baseModelWithTreeClass.isInstance(edge)) {
+            try {
+                Object n = baseGetCachedVirtualModelInt.invoke(edge, FIELD_NODE);
+                if (n != null) return n;
+            } catch (Throwable ignored) {
+            }
+        }
+        return safeGsGetTree(edge, FIELD_NODE);
+    }
+
     private boolean hasSponsoredSignals(Object tree) {
+        // 1. Direct GraphQLStory.A0N() -> sponsored_data (reads BaseModelWithTree cache + TreeJNI)
+        if (storyGetSponsoredData != null && graphQLStoryClass != null && graphQLStoryClass.isInstance(tree)) {
+            try {
+                if (storyGetSponsoredData.invoke(tree) != null) return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        // 2. Generic TreeJNI sponsored_data / is_sponsored / is_ad / ad_id / sponsored_impression_url
         if (safeGsHasField(tree, FIELD_SPONSORED_DATA) && safeGsGetTree(tree, FIELD_SPONSORED_DATA) != null) {
             return true;
         }
@@ -483,7 +652,37 @@ public final class AdFilterHooks {
             String adId = safeGsString(tree, FIELD_AD_ID);
             if (adId != null && !adId.isEmpty()) return true;
         }
+        // 3. Inspect tracking JSON (catches CSR-reconstructed ads where sponsored_data wasn't materialized)
+        String tracking = readTrackingJson(tree);
+        if (tracking != null && !tracking.isEmpty()) {
+            if (tracking.contains("\"is_sponsored\":1")
+                    || tracking.contains("\"is_sponsored\":true")
+                    || tracking.contains("\"ad_id\":\"")
+                    || tracking.contains("\"sponsored_id\":")
+                    || tracking.contains("\"ei\":\"")) {
+                return true;
+            }
+        }
         return false;
+    }
+
+    private String readTrackingJson(Object obj) {
+        if (edgeGetTracking != null && feedUnitEdgeClass != null && feedUnitEdgeClass.isInstance(obj)) {
+            try {
+                String t = (String) edgeGetTracking.invoke(obj);
+                if (t != null && !t.isEmpty()) return t;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (baseGetCachedStringInt != null && baseModelWithTreeClass != null
+                && baseModelWithTreeClass.isInstance(obj)) {
+            try {
+                String t = (String) baseGetCachedStringInt.invoke(obj, FIELD_TRACKING);
+                if (t != null && !t.isEmpty()) return t;
+            } catch (Throwable ignored) {
+            }
+        }
+        return safeGsString(obj, FIELD_TRACKING);
     }
 
     private boolean hasPromotedSignals(Object tree) {
@@ -519,11 +718,29 @@ public final class AdFilterHooks {
         return sb.toString();
     }
 
-    private void logBlockedSample(BlockReason reason, Object item) {
+    private void logBlockedSample(BlockReason reason, Object item, String src) {
         long count = totalBlockedCount.get();
-        if (count <= 20 || (count % 10 == 0)) {
-            Log.i(TAG, "Blocked #" + count + " [" + reason + "] type=" + safeGsTypeName(item));
+        if (count <= 25 || (count % 20 == 0)) {
+            Log.i(TAG, "Blocked #" + count + " [" + reason + "] via=" + src + " type=" + safeGsTypeName(item));
         }
+    }
+
+    private void logAllowedSample(Object item, String src) {
+        if (allowedSampleLogs.get() >= 15) return;
+        int idx = allowedSampleLogs.incrementAndGet();
+        if (idx > 15) return;
+        String cat = readEdgeCategory(item);
+        Object node = readEdgeNode(item);
+        String nt = node != null ? safeGsTypeName(node) : safeGsTypeName(item);
+        Log.d(TAG, "Allowed #" + idx + " via=" + src + " cat=" + cat + " nodeType=" + nt);
+    }
+
+    public static String descriptorToClassName(String descriptor) {
+        if (descriptor == null || descriptor.length() < 3) return null;
+        if (descriptor.startsWith("L") && descriptor.endsWith(";")) {
+            return descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
+        }
+        return descriptor.replace('/', '.');
     }
 
     private String safeGsTypeName(Object obj) {
