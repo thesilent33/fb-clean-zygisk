@@ -11,13 +11,20 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Process;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.ContextThemeWrapper;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -32,16 +39,25 @@ import id.fbclean.dex.DexCacheSchema;
 import id.fbclean.dex.DexTargetResolver;
 import id.fbclean.hooks.AdFilterHooks;
 
+import java.lang.ref.WeakReference;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Attaches a non-intrusive long-press trigger to FbMainTabActivity's Facebook logo & tab bar
- * and renders a high-contrast Pure-Java AlertDialog (zero XML resources) for all 13 toggles and JSON backup.
+ * Reliable long-press trigger on FbMainTabActivity's Facebook logo & navigation tabs
+ * using a Window.Callback touch interceptor (immune to Litho/Navbar view recycling &
+ * OnLongClickListener overwrites), paired with a high-contrast Pure-Java AlertDialog.
  */
 public final class MenuDialogHook {
     private static final String TAG = "FBClean";
-    private static final int TAG_ATTACHED_KEY = 0x5F464243;
+    private static final long LONG_PRESS_MS = 550L;
 
     // Explicit high-contrast dark palette so text is always crisp regardless of Facebook's Light/Dark Activity theme
     private static final int COLOR_BG_SURFACE = Color.parseColor("#18191A");
@@ -63,6 +79,9 @@ public final class MenuDialogHook {
     private final AdFilterHooks hooks;
     private final MainTabListener mainTabListener;
     private final Runnable onRescanRequested;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean dialogShowing = new AtomicBoolean(false);
+    private final Set<Activity> wrappedActivities = Collections.newSetFromMap(new WeakHashMap<>());
 
     public MenuDialogHook(ConfigStore configStore,
                           DexTargetResolver resolver,
@@ -80,14 +99,19 @@ public final class MenuDialogHook {
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override
             public void onActivityCreated(Activity act, Bundle savedInstanceState) {
-                maybeAttach(act);
+                if (mainTabListener != null) {
+                    mainTabListener.onMainTabReady(act);
+                }
+                if (isMainTabActivity(act)) {
+                    Log.i(TAG, "FbMainTabActivity detected, installing Window.Callback long-press trigger");
+                    installWindowTrigger(act);
+                }
             }
 
             @Override
             public void onActivityResumed(Activity act) {
-                String name = act.getClass().getName();
-                if (name.endsWith(".FbMainTabActivity") || name.endsWith("FbMainTabActivity")) {
-                    scheduleAttachTrigger(act, 600L);
+                if (isMainTabActivity(act)) {
+                    installWindowTrigger(act);
                 }
             }
 
@@ -96,79 +120,196 @@ public final class MenuDialogHook {
             @Override public void onActivityStopped(Activity a) {}
             @Override public void onActivitySaveInstanceState(Activity a, Bundle outState) {}
             @Override public void onActivityDestroyed(Activity a) {}
-
-            private void maybeAttach(Activity act) {
-                if (mainTabListener != null) {
-                    mainTabListener.onMainTabReady(act);
-                }
-                String name = act.getClass().getName();
-                if (name.endsWith(".FbMainTabActivity") || name.endsWith("FbMainTabActivity")) {
-                    Log.i(TAG, "FbMainTabActivity detected, scheduling menu trigger attachment");
-                    scheduleAttachTrigger(act, 1200L);
-                    scheduleAttachTrigger(act, 3500L);
-                }
-            }
         });
         Log.i(TAG, "MenuDialogHook installed via Application.registerActivityLifecycleCallbacks");
     }
 
-    private void scheduleAttachTrigger(Activity activity, long delayMs) {
-        try {
-            View decor = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
-            if (decor == null) return;
-            decor.postDelayed(() -> {
-                if (activity.isFinishing() || activity.isDestroyed()) return;
-                int attached = attachLongPressToTabBar(decor, activity);
-                if (attached > 0) {
-                    Log.i(TAG, "Attached FB Clean long-press trigger to " + attached + " tab views");
+    private static boolean isMainTabActivity(Activity act) {
+        if (act == null) return false;
+        String name = act.getClass().getName();
+        return name.endsWith(".FbMainTabActivity") || name.endsWith("FbMainTabActivity");
+    }
+
+    private void installWindowTrigger(Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        if (wrappedActivities.contains(activity)) return;
+
+        Window window = activity.getWindow();
+        if (window == null) return;
+        Window.Callback orig = window.getCallback();
+        if (orig == null) return;
+
+        final int touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
+        final WeakReference<Activity> actRef = new WeakReference<>(activity);
+        final TouchHoldState state = new TouchHoldState();
+
+        Window.Callback proxy = (Window.Callback) Proxy.newProxyInstance(
+                Window.Callback.class.getClassLoader(),
+                new Class<?>[]{Window.Callback.class},
+                (p, method, args) -> {
+                    if ("dispatchTouchEvent".equals(method.getName())
+                            && args != null && args.length == 1 && args[0] instanceof MotionEvent) {
+                        MotionEvent ev = (MotionEvent) args[0];
+                        Activity act = actRef.get();
+                        if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+                            handleTouchEvent(act, orig, ev, state, touchSlop);
+                            if (state.consumeUntilUp) {
+                                int action = ev.getActionMasked();
+                                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                                    state.consumeUntilUp = false;
+                                }
+                                return Boolean.TRUE;
+                            }
+                        }
+                    }
+                    try {
+                        return method.invoke(orig, args);
+                    } catch (InvocationTargetException ite) {
+                        throw ite.getTargetException();
+                    }
+                });
+
+        window.setCallback(proxy);
+        wrappedActivities.add(activity);
+        Log.i(TAG, "Installed persistent Window.Callback long-press trigger on FbMainTabActivity");
+    }
+
+    private static final class TouchHoldState {
+        float downX;
+        float downY;
+        boolean tracking;
+        boolean consumeUntilUp;
+        Runnable pendingTrigger;
+    }
+
+    private void handleTouchEvent(Activity act, Window.Callback orig, MotionEvent ev,
+                                  TouchHoldState state, int touchSlop) {
+        int action = ev.getActionMasked();
+        switch (action) {
+            case MotionEvent.ACTION_DOWN: {
+                cancelPending(state);
+                state.consumeUntilUp = false;
+                if (dialogShowing.get() || ev.getPointerCount() != 1) return;
+
+                Window win = act.getWindow();
+                View decor = win != null ? win.getDecorView() : null;
+                if (decor == null) return;
+
+                float rawX = ev.getRawX();
+                float rawY = ev.getRawY();
+                int screenH = decor.getHeight();
+                // Fast-path: ignore touches in the middle of the feed (zero view-tree walk on normal scroll!)
+                if (screenH > 0 && rawY > screenH * 0.28f && rawY < screenH * 0.82f) {
+                    return;
                 }
-            }, delayMs);
-        } catch (Throwable t) {
-            Log.w(TAG, "Error scheduling tab trigger", t);
+
+                View hit = findHitTriggerView(decor, rawX, rawY, false, 0, new int[2]);
+                if (hit == null) return;
+
+                final String hitLabel = describeView(hit);
+                state.downX = rawX;
+                state.downY = rawY;
+                state.tracking = true;
+                state.pendingTrigger = () -> {
+                    state.tracking = false;
+                    state.pendingTrigger = null;
+                    if (act.isFinishing() || act.isDestroyed() || dialogShowing.get()) return;
+                    state.consumeUntilUp = true;
+                    try {
+                        decor.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    } catch (Throwable ignored) {
+                    }
+                    // Cancel Facebook's ongoing touch sequence so releasing finger does not trigger a click
+                    try {
+                        long now = SystemClock.uptimeMillis();
+                        MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL,
+                                state.downX, state.downY, 0);
+                        orig.dispatchTouchEvent(cancel);
+                        cancel.recycle();
+                    } catch (Throwable ignored) {
+                    }
+                    Log.i(TAG, "FB Clean menu triggered by long-press on: " + hitLabel);
+                    try {
+                        showModDialog(act);
+                    } catch (Throwable t) {
+                        dialogShowing.set(false);
+                        Log.e(TAG, "Failed showing FB Clean dialog", t);
+                    }
+                };
+                mainHandler.postDelayed(state.pendingTrigger, LONG_PRESS_MS);
+                break;
+            }
+            case MotionEvent.ACTION_MOVE: {
+                if (state.tracking) {
+                    float dx = Math.abs(ev.getRawX() - state.downX);
+                    float dy = Math.abs(ev.getRawY() - state.downY);
+                    if (dx > touchSlop || dy > touchSlop) {
+                        cancelPending(state);
+                    }
+                }
+                break;
+            }
+            case MotionEvent.ACTION_POINTER_DOWN:
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL: {
+                cancelPending(state);
+                break;
+            }
+            default:
+                break;
         }
     }
 
-    private int attachLongPressToTabBar(View root, Activity activity) {
-        List<View> targets = new ArrayList<>();
-        findTriggerViews(root, targets, false, 0);
-        int count = 0;
-        for (View v : targets) {
-            if (Boolean.TRUE.equals(v.getTag(TAG_ATTACHED_KEY))) continue;
-            v.setTag(TAG_ATTACHED_KEY, Boolean.TRUE);
-            v.setLongClickable(true);
-            final CharSequence desc = v.getContentDescription();
-            v.setOnLongClickListener(view -> {
-                Log.i(TAG, "FB Clean menu triggered by long-press on: "
-                        + (desc != null ? desc : view.getClass().getSimpleName()));
-                try {
-                    showModDialog(activity);
-                } catch (Throwable t) {
-                    Log.e(TAG, "Failed showing FB Clean dialog", t);
-                }
-                return true;
-            });
-            count++;
+    private void cancelPending(TouchHoldState state) {
+        state.tracking = false;
+        if (state.pendingTrigger != null) {
+            mainHandler.removeCallbacks(state.pendingTrigger);
+            state.pendingTrigger = null;
         }
-        return count;
     }
 
-    private void findTriggerViews(View node, List<View> out, boolean insideTabBar, int depth) {
-        if (node == null || depth > 20) return;
+    private View findHitTriggerView(View node, float rawX, float rawY,
+                                    boolean insideTabBar, int depth, int[] loc) {
+        if (node == null || depth > 22 || !node.isShown()) return null;
+
+        int w = node.getWidth();
+        int h = node.getHeight();
+        if (w <= 0 || h <= 0) return null;
+
+        node.getLocationOnScreen(loc);
+        boolean inside = rawX >= loc[0] && rawX <= (loc[0] + w)
+                && rawY >= loc[1] && rawY <= (loc[1] + h);
+        if (!inside) return null;
+
         String clsName = node.getClass().getName();
         CharSequence descCs = node.getContentDescription();
-        String desc = descCs != null ? descCs.toString().toLowerCase() : "";
+        String desc = descCs != null ? descCs.toString().toLowerCase(Locale.ROOT) : "";
 
-        // 1. Facebook top-left header logo (cleanest trigger, no built-in long-press conflict)
-        if (desc.contains("facebook logo")) {
-            out.add(node);
-            return;
+        // 1. Facebook top-left header logo (works in English & Indonesian locales)
+        if (desc.contains("facebook logo") || desc.contains("logo facebook")
+                || clsName.contains("WordmarkNavigationBar")) {
+            // If WordmarkNavigationBar container itself, check children first for the exact logo view,
+            // or match only its left logo area (first 40% of width) so search/messenger icons stay untouched
+            if (clsName.contains("WordmarkNavigationBar")) {
+                if (node instanceof ViewGroup) {
+                    ViewGroup vg = (ViewGroup) node;
+                    for (int i = vg.getChildCount() - 1; i >= 0; i--) {
+                        View hit = findHitTriggerView(vg.getChildAt(i), rawX, rawY, false, depth + 1, loc);
+                        if (hit != null) return hit;
+                    }
+                }
+                if (rawX <= loc[0] + w * 0.42f) {
+                    return node;
+                }
+                return null;
+            }
+            return node;
         }
 
-        // 2. Actual clickable tab items (e.g. "Home, tab 1 of 6" .. "Menu, tab 6 of 6")
+        // 2. Navigation tab items ("Home, tab 1 of 6" .. "Menu, tab 6 of 6")
         boolean isTabDesc = desc.contains("tab ") || desc.contains("menu,") || desc.contains("beranda");
         if (isTabDesc && node.isClickable()) {
-            out.add(node);
-            return;
+            return node;
         }
 
         boolean nowInTabBar = insideTabBar
@@ -178,18 +319,36 @@ public final class MenuDialogHook {
 
         if (node instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) node;
-            if (nowInTabBar && node.isClickable() && vg.getChildCount() <= 4 && node.getWidth() > 0 && node.getWidth() < 400) {
-                out.add(node);
+            for (int i = vg.getChildCount() - 1; i >= 0; i--) {
+                View hit = findHitTriggerView(vg.getChildAt(i), rawX, rawY, nowInTabBar, depth + 1, loc);
+                if (hit != null) return hit;
             }
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                findTriggerViews(vg.getChildAt(i), out, nowInTabBar, depth + 1);
+            if (nowInTabBar && node.isClickable() && vg.getChildCount() <= 4 && w < 400) {
+                return node;
             }
         } else if (nowInTabBar && node.isClickable()) {
-            out.add(node);
+            return node;
         }
+        return null;
+    }
+
+    private static String describeView(View v) {
+        CharSequence d = v.getContentDescription();
+        if (d != null && d.length() > 0) return d.toString();
+        return v.getClass().getSimpleName();
     }
 
     public void showModDialog(Activity activity) {
+        if (!dialogShowing.compareAndSet(false, true)) return;
+        try {
+            showModDialogInternal(activity);
+        } catch (Throwable t) {
+            dialogShowing.set(false);
+            throw t;
+        }
+    }
+
+    private void showModDialogInternal(Activity activity) {
         Context ctx = new ContextThemeWrapper(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert);
         ModConfig draft = configStore.getConfig().copy();
         int pad = dp(ctx, 16);
@@ -346,6 +505,8 @@ public final class MenuDialogHook {
                 })
                 .setNegativeButton("Cancel", null)
                 .create();
+
+        mainDialog.setOnDismissListener(d -> dialogShowing.set(false));
 
         btnExport.setOnClickListener(v -> {
             collectDraftFromUi.run();
