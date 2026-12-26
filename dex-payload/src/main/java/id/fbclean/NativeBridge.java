@@ -4,6 +4,9 @@ import android.util.Log;
 import java.lang.reflect.Member;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * JNI bridge registered directly by libfbclean_zygisk.so via RegisterNatives.
@@ -11,6 +14,7 @@ import java.lang.reflect.Modifier;
 public final class NativeBridge {
     private static final String TAG = "FBClean";
     private static final Method HOOK_BOX_CALLBACK;
+    private static final List<HookBox> PINNED_HOOKS = Collections.synchronizedList(new ArrayList<>());
 
     static {
         try {
@@ -74,6 +78,7 @@ public final class NativeBridge {
                 return null;
             }
             box.setBackup(backup);
+            PINNED_HOOKS.add(box);
             return backup;
         } catch (Throwable t) {
             Log.e(TAG, "Failed hooking " + target, t);

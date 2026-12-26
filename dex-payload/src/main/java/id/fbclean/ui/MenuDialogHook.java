@@ -2,6 +2,7 @@ package id.fbclean.ui;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Application;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -22,14 +23,12 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import id.fbclean.NativeBridge;
 import id.fbclean.config.ConfigStore;
 import id.fbclean.config.ModConfig;
 import id.fbclean.dex.DexCacheSchema;
 import id.fbclean.dex.DexTargetResolver;
 import id.fbclean.hooks.AdFilterHooks;
 
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -41,47 +40,62 @@ public final class MenuDialogHook {
     private static final String TAG = "FBClean";
     private static final int TAG_ATTACHED_KEY = 0x5F464243;
 
+    public interface MainTabListener {
+        void onMainTabReady(Activity activity);
+    }
+
     private final ConfigStore configStore;
     private final DexTargetResolver resolver;
     private final AdFilterHooks hooks;
-    private final Runnable onMainTabCreated;
+    private final MainTabListener mainTabListener;
     private final Runnable onRescanRequested;
 
     public MenuDialogHook(ConfigStore configStore,
                           DexTargetResolver resolver,
                           AdFilterHooks hooks,
-                          Runnable onMainTabCreated,
+                          MainTabListener mainTabListener,
                           Runnable onRescanRequested) {
         this.configStore = configStore;
         this.resolver = resolver;
         this.hooks = hooks;
-        this.onMainTabCreated = onMainTabCreated;
+        this.mainTabListener = mainTabListener;
         this.onRescanRequested = onRescanRequested;
     }
 
-    public void install() {
-        try {
-            Method onCreate = Activity.class.getDeclaredMethod("onCreate", Bundle.class);
-            NativeBridge.hook(onCreate, (thiz, params, backup) -> {
-                Object ret = backup.invoke(thiz, params);
-                if (thiz instanceof Activity) {
-                    Activity act = (Activity) thiz;
-                    String name = act.getClass().getName();
-                    if (name.endsWith(".FbMainTabActivity") || name.endsWith("FbMainTabActivity")) {
-                        Log.i(TAG, "FbMainTabActivity detected, scheduling menu trigger attachment");
-                        if (onMainTabCreated != null) {
-                            onMainTabCreated.run();
-                        }
-                        scheduleAttachTrigger(act, 1200L);
-                        scheduleAttachTrigger(act, 3500L);
-                    }
+    public void install(Application app) {
+        app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+            @Override
+            public void onActivityCreated(Activity act, Bundle savedInstanceState) {
+                maybeAttach(act);
+            }
+
+            @Override
+            public void onActivityResumed(Activity act) {
+                String name = act.getClass().getName();
+                if (name.endsWith(".FbMainTabActivity") || name.endsWith("FbMainTabActivity")) {
+                    scheduleAttachTrigger(act, 600L);
                 }
-                return ret;
-            });
-            Log.i(TAG, "MenuDialogHook installed on Activity.onCreate");
-        } catch (Throwable t) {
-            Log.e(TAG, "Failed installing MenuDialogHook", t);
-        }
+            }
+
+            @Override public void onActivityStarted(Activity a) {}
+            @Override public void onActivityPaused(Activity a) {}
+            @Override public void onActivityStopped(Activity a) {}
+            @Override public void onActivitySaveInstanceState(Activity a, Bundle outState) {}
+            @Override public void onActivityDestroyed(Activity a) {}
+
+            private void maybeAttach(Activity act) {
+                String name = act.getClass().getName();
+                if (name.endsWith(".FbMainTabActivity") || name.endsWith("FbMainTabActivity")) {
+                    Log.i(TAG, "FbMainTabActivity detected, scheduling menu trigger attachment");
+                    if (mainTabListener != null) {
+                        mainTabListener.onMainTabReady(act);
+                    }
+                    scheduleAttachTrigger(act, 1200L);
+                    scheduleAttachTrigger(act, 3500L);
+                }
+            }
+        });
+        Log.i(TAG, "MenuDialogHook installed via Application.registerActivityLifecycleCallbacks");
     }
 
     private void scheduleAttachTrigger(Activity activity, long delayMs) {

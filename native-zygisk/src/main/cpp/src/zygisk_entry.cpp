@@ -122,6 +122,8 @@ private:
             env_->ExceptionClear();
             return false;
         }
+        // Keep InMemoryDexClassLoader strongly rooted for process lifetime
+        env_->NewGlobalRef(dexCl);
 
         jmethodID loadClassMid = env_->GetMethodID(clClass, "loadClass",
                                                    "(Ljava/lang/String;)Ljava/lang/Class;");

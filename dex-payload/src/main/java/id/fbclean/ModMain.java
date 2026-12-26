@@ -1,5 +1,6 @@
 package id.fbclean;
 
+import android.app.Activity;
 import android.app.Application;
 import android.app.Instrumentation;
 import android.util.Log;
@@ -32,6 +33,7 @@ public final class ModMain {
 
     private static volatile String pendingRestoredConfigJson;
     private static volatile Application hostApp;
+    private static volatile ClassLoader activeAppClassLoader;
     private static volatile ConfigStore configStore;
     private static volatile DexTargetResolver resolver;
     private static volatile AdFilterHooks adHooks;
@@ -67,8 +69,9 @@ public final class ModMain {
     private static void onApplicationCreated(Application app) {
         if (!INITIALIZED.compareAndSet(false, true)) return;
         hostApp = app;
+        activeAppClassLoader = app.getClassLoader();
         Log.i(TAG, "Application created: " + app.getClass().getName()
-                + " (CL=" + app.getClassLoader().getClass().getName() + ")");
+                + " (CL=" + activeAppClassLoader.getClass().getName() + ")");
 
         try {
             configStore = new ConfigStore(app, pendingRestoredConfigJson);
@@ -84,7 +87,7 @@ public final class ModMain {
                     ModMain::onMainTabActivityReady,
                     ModMain::triggerForceRescan
             );
-            menuHook.install();
+            menuHook.install(app);
 
             triggerScanAsync(false);
         } catch (Throwable t) {
@@ -92,12 +95,18 @@ public final class ModMain {
         }
     }
 
-    private static void onMainTabActivityReady() {
+    private static void onMainTabActivityReady(Activity activity) {
+        if (activity != null && activity.getClassLoader() != null) {
+            activeAppClassLoader = activity.getClassLoader();
+            Log.i(TAG, "Updated active ClassLoader from FbMainTabActivity: "
+                    + activeAppClassLoader.getClass().getName());
+        }
         DexCacheSchema latest = resolver != null ? resolver.getLatestCache() : null;
-        // Fallback rescan if Superpack finished unpacking asynchronously after Application.onCreate
         if (latest == null || latest.scannedDexCount <= 1) {
             Log.i(TAG, "Triggering post-FbMainTabActivity fallback DexKit scan");
             triggerScanAsync(true);
+        } else if (adHooks != null && activeAppClassLoader != null) {
+            adHooks.onTargetsResolved(activeAppClassLoader, latest);
         }
     }
 
@@ -113,8 +122,11 @@ public final class ModMain {
         WORKER.execute(() -> {
             try {
                 DexCacheSchema cache = resolver.resolveOrLoadCache(forceRescan);
-                if (hostApp != null && adHooks != null) {
-                    adHooks.onTargetsResolved(hostApp.getClassLoader(), cache);
+                ClassLoader cl = activeAppClassLoader != null
+                        ? activeAppClassLoader
+                        : (hostApp != null ? hostApp.getClassLoader() : null);
+                if (cl != null && adHooks != null) {
+                    adHooks.onTargetsResolved(cl, cache);
                 }
             } catch (Throwable t) {
                 Log.e(TAG, "Background DexKit scan failed", t);

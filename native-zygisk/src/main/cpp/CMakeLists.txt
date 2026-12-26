@@ -10,16 +10,18 @@ include(FetchContent)
 # 1. Prebuilt static Dobby (libdobby.a) via AGP Prefab
 find_package(dobby REQUIRED CONFIG)
 
-# 2. LSPlant v6.4 (static library, standard C++20, no external .so)
+# 2. LSPlant v6.4 (static library, standard C++20, patched for Android 13+ GC & reflection safety)
 set(LSPLANT_BUILD_SHARED OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
     lsplant
     GIT_REPOSITORY https://github.com/LSPosed/LSPlant.git
     GIT_TAG v6.4
     GIT_SUBMODULES "lsplant/src/main/jni/external/dex_builder"
-    SOURCE_SUBDIR lsplant/src/main/jni
 )
-FetchContent_MakeAvailable(lsplant)
+FetchContent_Populate(lsplant)
+set(LSPLANT_SRC_DIR "${lsplant_SOURCE_DIR}")
+include("${CMAKE_CURRENT_SOURCE_DIR}/patch_lsplant.cmake")
+add_subdirectory("${lsplant_SOURCE_DIR}/lsplant/src/main/jni" "${lsplant_BINARY_DIR}")
 
 # 3. DexKit 2.3.1 C++ core (dexkit_static, isolated via ld -r + --localize-hidden to avoid
 #    ODR collision between DexKit's third_party/slicer and LSPlant's DexBuilder slicer)
