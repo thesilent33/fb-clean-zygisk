@@ -53,7 +53,7 @@ target_include_directories(xz_embedded PUBLIC
     ${xz_embedded_SOURCE_DIR}/linux/include/linux
     ${xz_embedded_SOURCE_DIR}/userspace
 )
-target_compile_definitions(xz_embedded PRIVATE
+target_compile_definitions(xz_embedded PUBLIC
     XZ_DEC_ARM64
     XZ_USE_CRC64
     XZ_USE_SHA256

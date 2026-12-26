@@ -9,7 +9,9 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+extern "C" {
 #include <xz.h>
+}
 
 namespace fbclean {
 
