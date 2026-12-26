@@ -122,18 +122,23 @@ public final class FeedFilterEngine {
 
         boolean isSponsored = s.sponsored
                 || upperCat.contains("SPONSORED")
-                || upperType.contains("SPONSORED");
+                || upperType.contains("SPONSORED")
+                || upperType.contains("FBMULTIADSFEEDUNIT")
+                || upperType.contains("SEARCH_ADS")
+                || upperType.contains("SHOPPABLE_ADS");
         boolean isPromoted = s.promoted
                 || upperCat.contains("PROMOT")
                 || upperType.contains("PROMOTED")
-                || upperType.contains("BOOSTEDLISTING");
+                || upperType.contains("BOOSTEDLISTING")
+                || upperType.contains("QUICKPROMOTION");
         boolean isSuggested = s.suggested
                 || upperCat.contains("ENGAGEMENT")
                 || upperCat.contains("SUGGESTED")
                 || upperCat.contains("FRIENDLY_FEED_MID_CARD")
                 || upperCat.contains("INJECTED_STORY")
                 || upperCat.contains("SHOWCASE")
-                || upperType.contains("SUGGESTED");
+                || upperType.contains("SUGGESTED")
+                || upperType.contains("SHOWCASE_GROUP_DIGEST");
         boolean isAffiliate = s.affiliate
                 || upperType.contains("AFFILIATE")
                 || upperType.contains("SHOPPING_PRODUCT")
@@ -141,17 +146,25 @@ public final class FeedFilterEngine {
         boolean isPymk = s.pymk
                 || upperType.contains("PEOPLEYOUMAYKNOW")
                 || upperType.contains("PYMK")
-                || upperType.contains("FRIENDSYOUMAYKNOW");
+                || upperType.contains("FRIENDSYOUMAYKNOW")
+                || upperType.contains("FRIENDREQUESTSFEEDUNIT")
+                || upperType.contains("PYMGF")
+                || upperType.contains("PAGESYOUMAYLIKE")
+                || upperType.contains("PYML");
         boolean isReels = s.reelsUnit
                 || upperCat.contains("FB_SHORTS")
                 || upperCat.contains("REELS")
                 || upperType.contains("FBSHORTS")
                 || upperType.contains("REELS")
+                || upperType.contains("FANHUBREELS")
+                || upperType.contains("RIFU")
                 || upperType.contains("SHORTFORMVIDEO");
         boolean isStories = s.storiesUnit
                 || upperCat.contains("FB_STORIES")
                 || upperCat.contains("STORIES_TRAY")
                 || upperType.contains("STORIESTRAY")
+                || upperType.contains("STORIESONECOLUMN")
+                || upperType.contains("STORIESSINGLEBUCKET")
                 || upperType.contains("FEEDSTORIES");
 
         switch (s.surface) {
