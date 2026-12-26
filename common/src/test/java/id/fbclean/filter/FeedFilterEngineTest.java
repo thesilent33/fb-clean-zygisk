@@ -83,4 +83,24 @@ class FeedFilterEngineTest {
         assertEquals(BlockReason.KEYWORD_MATCH, FeedFilterEngine.evaluate(cfg, organic));
         assertEquals(BlockReason.NONE, FeedFilterEngine.evaluate(cfg, clean));
     }
+
+    @Test
+    void classifiesFacebook590GraphQLFeedStoryCategories() {
+        ModConfig cfg = ModConfig.defaults();
+        assertEquals(BlockReason.PROMOTED_POST, FeedFilterEngine.evaluate(
+                cfg, UnitSignals.builder(Surface.NEWS_FEED).category("PROMOTION").build()));
+        assertEquals(BlockReason.PROMOTED_POST, FeedFilterEngine.evaluate(
+                cfg, UnitSignals.builder(Surface.NEWS_FEED).category("HIGH_VALUE_PROMOTION").build()));
+        assertEquals(BlockReason.SUGGESTED_POST, FeedFilterEngine.evaluate(
+                cfg, UnitSignals.builder(Surface.NEWS_FEED).category("INJECTED_STORY").build()));
+        assertEquals(BlockReason.NONE, FeedFilterEngine.evaluate(
+                cfg, UnitSignals.builder(Surface.NEWS_FEED).category("FB_SHORTS").build()));
+
+        cfg.blockReelsInFeed = true;
+        cfg.blockStoriesInFeed = true;
+        assertEquals(BlockReason.REELS_IN_FEED, FeedFilterEngine.evaluate(
+                cfg, UnitSignals.builder(Surface.NEWS_FEED).category("FB_SHORTS").build()));
+        assertEquals(BlockReason.STORIES_IN_FEED, FeedFilterEngine.evaluate(
+                cfg, UnitSignals.builder(Surface.NEWS_FEED).category("FB_STORIES").build()));
+    }
 }

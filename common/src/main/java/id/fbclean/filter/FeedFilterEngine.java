@@ -124,23 +124,33 @@ public final class FeedFilterEngine {
                 || upperCat.contains("SPONSORED")
                 || upperType.contains("SPONSORED");
         boolean isPromoted = s.promoted
-                || upperCat.contains("PROMOTED")
-                || upperType.contains("PROMOTED");
+                || upperCat.contains("PROMOT")
+                || upperType.contains("PROMOTED")
+                || upperType.contains("BOOSTEDLISTING");
         boolean isSuggested = s.suggested
                 || upperCat.contains("ENGAGEMENT")
                 || upperCat.contains("SUGGESTED")
+                || upperCat.contains("FRIENDLY_FEED_MID_CARD")
+                || upperCat.contains("INJECTED_STORY")
+                || upperCat.contains("SHOWCASE")
                 || upperType.contains("SUGGESTED");
         boolean isAffiliate = s.affiliate
                 || upperType.contains("AFFILIATE")
-                || upperType.contains("SHOPPING_PRODUCT");
+                || upperType.contains("SHOPPING_PRODUCT")
+                || upperType.contains("COMMERCE_PRODUCT");
         boolean isPymk = s.pymk
                 || upperType.contains("PEOPLEYOUMAYKNOW")
                 || upperType.contains("PYMK")
                 || upperType.contains("FRIENDSYOUMAYKNOW");
         boolean isReels = s.reelsUnit
+                || upperCat.contains("FB_SHORTS")
+                || upperCat.contains("REELS")
                 || upperType.contains("FBSHORTS")
-                || upperType.contains("REELS");
+                || upperType.contains("REELS")
+                || upperType.contains("SHORTFORMVIDEO");
         boolean isStories = s.storiesUnit
+                || upperCat.contains("FB_STORIES")
+                || upperCat.contains("STORIES_TRAY")
                 || upperType.contains("STORIESTRAY")
                 || upperType.contains("FEEDSTORIES");
 
