@@ -116,14 +116,21 @@ public final class MenuDialogHook {
 
     private int attachLongPressToTabBar(View root, Activity activity) {
         List<View> targets = new ArrayList<>();
-        findTabViews(root, targets, 0);
+        findTriggerViews(root, targets, false, 0);
         int count = 0;
         for (View v : targets) {
             if (Boolean.TRUE.equals(v.getTag(TAG_ATTACHED_KEY))) continue;
             v.setTag(TAG_ATTACHED_KEY, Boolean.TRUE);
             v.setLongClickable(true);
+            final CharSequence desc = v.getContentDescription();
             v.setOnLongClickListener(view -> {
-                showModDialog(activity);
+                Log.i(TAG, "FB Clean menu triggered by long-press on: "
+                        + (desc != null ? desc : view.getClass().getSimpleName()));
+                try {
+                    showModDialog(activity);
+                } catch (Throwable t) {
+                    Log.e(TAG, "Failed showing FB Clean dialog", t);
+                }
                 return true;
             });
             count++;
@@ -131,24 +138,41 @@ public final class MenuDialogHook {
         return count;
     }
 
-    private void findTabViews(View node, List<View> out, int depth) {
-        if (node == null || depth > 14) return;
+    private void findTriggerViews(View node, List<View> out, boolean insideTabBar, int depth) {
+        if (node == null || depth > 20) return;
         String clsName = node.getClass().getName();
+        CharSequence descCs = node.getContentDescription();
+        String desc = descCs != null ? descCs.toString().toLowerCase() : "";
+
+        // 1. Facebook top-left header logo (cleanest trigger, no built-in long-press conflict)
+        if (desc.contains("facebook logo")) {
+            out.add(node);
+            return;
+        }
+
+        // 2. Actual clickable tab items (e.g. "Home, tab 1 of 6" .. "Menu, tab 6 of 6")
+        boolean isTabDesc = desc.contains("tab ") || desc.contains("menu,") || desc.contains("beranda");
+        if (isTabDesc && node.isClickable()) {
+            out.add(node);
+            return;
+        }
+
+        boolean nowInTabBar = insideTabBar
+                || clsName.contains("TabBarContainerLayout")
+                || clsName.contains("TabBar")
+                || clsName.contains("NavigationTab");
+
         if (node instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) node;
-            if (clsName.contains("TabBarContainerLayout")
-                    || clsName.contains("TabBar")
-                    || clsName.contains("NavigationTab")) {
-                if (vg.getChildCount() >= 2 && vg.getChildCount() <= 8) {
-                    for (int i = 0; i < vg.getChildCount(); i++) {
-                        out.add(vg.getChildAt(i));
-                    }
-                    return;
-                }
+            // Inside a tab bar, attach to clickable leaf tab views (not outer non-clickable LinearLayouts)
+            if (nowInTabBar && node.isClickable() && vg.getChildCount() <= 4 && node.getWidth() > 0 && node.getWidth() < 400) {
+                out.add(node);
             }
             for (int i = 0; i < vg.getChildCount(); i++) {
-                findTabViews(vg.getChildAt(i), out, depth + 1);
+                findTriggerViews(vg.getChildAt(i), out, nowInTabBar, depth + 1);
             }
+        } else if (nowInTabBar && node.isClickable()) {
+            out.add(node);
         }
     }
 
@@ -288,7 +312,7 @@ public final class MenuDialogHook {
             syncUiFromDraft.run();
         });
 
-        AlertDialog mainDialog = new AlertDialog.Builder(activity)
+        AlertDialog mainDialog = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("FB Clean — Ad & Feed Blocker")
                 .setView(scroll)
                 .setPositiveButton("Save", (d, w) -> {
@@ -358,7 +382,7 @@ public final class MenuDialogHook {
         viewer.setKeyListener(null);
         viewer.setTextIsSelectable(true);
 
-        new AlertDialog.Builder(activity)
+        new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Exported to Documents/FBClean/config.json")
                 .setView(viewer)
                 .setPositiveButton("Copy JSON", (d, w) -> {
@@ -383,7 +407,7 @@ public final class MenuDialogHook {
         input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         input.setTypeface(Typeface.MONOSPACE);
 
-        new AlertDialog.Builder(activity)
+        new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Import Config JSON")
                 .setView(input)
                 .setPositiveButton("Import", (d, w) -> {
