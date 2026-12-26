@@ -12,8 +12,9 @@
 namespace fbclean {
 bool initArtHookEngine(JNIEnv *env);
 bool registerArtHookNatives(JNIEnv *env, jclass bridgeClass);
-bool registerDexKitNatives(JNIEnv *env, jclass bridgeClass);
 }  // namespace fbclean
+
+extern "C" bool fbclean_register_dexkit_natives(JNIEnv *env, jclass bridgeClass);
 
 namespace {
 
@@ -134,7 +135,7 @@ private:
         }
 
         if (!fbclean::registerArtHookNatives(env_, bridgeClass) ||
-            !fbclean::registerDexKitNatives(env_, bridgeClass)) {
+            !fbclean_register_dexkit_natives(env_, bridgeClass)) {
             LOGE("RegisterNatives failed on id.fbclean.NativeBridge");
             return false;
         }

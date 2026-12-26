@@ -21,7 +21,8 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(lsplant)
 
-# 3. DexKit 2.3.1 C++ core (dexkit_static, no Kotlin/Java runtime bloat)
+# 3. DexKit 2.3.1 C++ core (dexkit_static, isolated via ld -r + --localize-hidden to avoid
+#    ODR collision between DexKit's third_party/slicer and LSPlant's DexBuilder slicer)
 set(EXECUTABLE_TEST OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
     dexkit
@@ -31,6 +32,49 @@ FetchContent_Declare(
     SOURCE_SUBDIR Core
 )
 FetchContent_MakeAvailable(dexkit)
+
+target_compile_options(dexkit_static PRIVATE
+    -fvisibility=hidden
+    -fvisibility-inlines-hidden
+)
+
+add_library(dexkit_jni_lib STATIC
+    src/dexkit_jni.cpp
+)
+target_include_directories(dexkit_jni_lib PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(dexkit_jni_lib PRIVATE dexkit_static)
+target_compile_options(dexkit_jni_lib PRIVATE
+    -O2
+    -fvisibility=hidden
+    -fvisibility-inlines-hidden
+)
+
+set(DEXKIT_MERGED_OBJ "${CMAKE_CURRENT_BINARY_DIR}/dexkit_merged.o")
+set(DEXKIT_ISOLATED_OBJ "${CMAKE_CURRENT_BINARY_DIR}/dexkit_isolated.o")
+
+add_custom_command(
+    OUTPUT "${DEXKIT_ISOLATED_OBJ}"
+    COMMAND "${CMAKE_CXX_COMPILER}"
+        --target=${CMAKE_CXX_COMPILER_TARGET}
+        --sysroot=${CMAKE_SYSROOT}
+        -fuse-ld=lld
+        -r -nostdlib
+        -Wl,--whole-archive
+            "$<TARGET_FILE:dexkit_jni_lib>"
+            "$<TARGET_FILE:dexkit_static>"
+        -Wl,--no-whole-archive
+        -o "${DEXKIT_MERGED_OBJ}"
+    COMMAND "${CMAKE_OBJCOPY}" --localize-hidden
+        "${DEXKIT_MERGED_OBJ}"
+        "${DEXKIT_ISOLATED_OBJ}"
+    DEPENDS dexkit_jni_lib dexkit_static
+    COMMENT "Isolating DexKit + slicer symbols into dexkit_isolated.o"
+    VERBATIM
+)
+add_custom_target(dexkit_isolated_target DEPENDS "${DEXKIT_ISOLATED_OBJ}")
 
 # 4. xz-embedded (tiny public-domain XZ decoder for .gnu_debugdata in libart.so)
 FetchContent_Declare(
@@ -67,9 +111,11 @@ add_library(fbclean_zygisk SHARED
     src/companion.cpp
     src/elf_img.cpp
     src/art_hook_jni.cpp
-    src/dexkit_jni.cpp
     src/zygisk_entry.cpp
+    "${DEXKIT_ISOLATED_OBJ}"
 )
+add_dependencies(fbclean_zygisk dexkit_isolated_target)
+set_source_files_properties("${DEXKIT_ISOLATED_OBJ}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 
 target_include_directories(fbclean_zygisk PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -96,7 +142,6 @@ target_link_options(fbclean_zygisk PRIVATE
 target_link_libraries(fbclean_zygisk PRIVATE
     dobby::dobby
     lsplant_static
-    dexkit_static
     xz_embedded
     z
     log

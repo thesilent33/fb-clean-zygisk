@@ -221,7 +221,8 @@ jstring JNICALL nativeScanDexPaths(JNIEnv *env, jclass /*clazz*/,
 
 }  // namespace
 
-bool registerDexKitNatives(JNIEnv *env, jclass bridgeClass) {
+extern "C" __attribute__((visibility("default")))
+bool fbclean_register_dexkit_natives(JNIEnv *env, jclass bridgeClass) {
     static const JNINativeMethod kMethods[] = {
         {"nativeScanDexPaths",
          "([Ljava/lang/String;[Ljava/lang/String;[[Ljava/lang/String;[Ljava/lang/String;[[Ljava/lang/String;)Ljava/lang/String;",
