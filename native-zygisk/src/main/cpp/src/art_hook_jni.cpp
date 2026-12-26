@@ -13,17 +13,7 @@ namespace {
 
 bool gLsplantInitialized = false;
 
-void makePageRwx(void *target) {
-    long pageSize = ::sysconf(_SC_PAGESIZE);
-    if (pageSize <= 0) pageSize = 4096;
-    auto addr = reinterpret_cast<uintptr_t>(target);
-    auto aligned = addr & ~static_cast<uintptr_t>(pageSize - 1);
-    ::mprotect(reinterpret_cast<void *>(aligned), static_cast<size_t>(pageSize) * 2,
-               PROT_READ | PROT_WRITE | PROT_EXEC);
-}
-
 void *dobbyInlineHook(void *target, void *hooker) {
-    makePageRwx(target);
     void *origin = nullptr;
     if (DobbyHook(target, hooker, &origin) == RS_SUCCESS) {
         return origin;
@@ -66,9 +56,10 @@ bool initArtHookEngine(JNIEnv *env) {
         return false;
     }
 
-#if defined(__aarch64__)
-    dobby_enable_near_branch_trampoline();
-#endif
+    // Note: Do NOT enable dobby_enable_near_branch_trampoline() on Android 13+ arm64.
+    // Dobby 1.2's near-branch allocator can carve a page inside ART's [anon:dalvik-allocation stack],
+    // which ART's concurrent GC later wipes with MADV_DONTNEED causing SIGILL.
+    // Standard 16-byte arm64 absolute trampolines avoid near-memory allocation completely.
 
     lsplant::InitInfo info{
         .inline_hooker = dobbyInlineHook,

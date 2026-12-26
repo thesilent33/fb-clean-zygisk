@@ -84,15 +84,21 @@ public final class DexTargetResolver {
         classQueries.put("pymk_unit", new String[]{"PeopleYouMayKnow"});
         classQueries.put("sponsored_data", new String[]{"SponsoredData"});
         classQueries.put("reels_shorts_ad", new String[]{"fb_shorts_ad"});
+        classQueries.put("reels_sponsored_unit", new String[]{"FbShorts", "SponsoredData"});
+        classQueries.put("stories_tray_unit", new String[]{"StoriesTrayFeedUnit"});
+        classQueries.put("affiliate_unit", new String[]{"affiliate_"});
         classQueries.put("tab_bar_layout", new String[]{"TabBarContainerLayout"});
 
         Map<String, String[]> methodQueries = new LinkedHashMap<>();
         methodQueries.put("feed_category_check", new String[]{"SPONSORED", "ENGAGEMENT"});
-        methodQueries.put("feed_sponsored_check", new String[]{"SponsoredData", "isSponsored"});
+        methodQueries.put("feed_sponsored_check", new String[]{"SponsoredData"});
+        methodQueries.put("feed_is_sponsored", new String[]{"isSponsored"});
         methodQueries.put("marketplace_ad_req", new String[]{"RelayFBNetwork_Marketplace"});
         methodQueries.put("search_sponsored", new String[]{"search_sponsored"});
         methodQueries.put("profile_sponsored", new String[]{"profile_sponsored"});
         methodQueries.put("reels_sponsored", new String[]{"sponsored_reels"});
+        methodQueries.put("pymk_feed_unit", new String[]{"PeopleYouMayKnowFeedUnit"});
+        methodQueries.put("suggested_feed_unit", new String[]{"SUGGESTED_FOR_YOU"});
 
         String[] cKeys = classQueries.keySet().toArray(new String[0]);
         String[][] cVals = classQueries.values().toArray(new String[0][]);
@@ -172,9 +178,13 @@ public final class DexTargetResolver {
         // Source 2: Reflect over ClassLoader chain
         collectPathsFromClassLoader(app.getClassLoader(), paths);
 
-        // Source 3: Recursive dataDir scan for dextricks / Superpack unpacked DEX files
+        // Source 3: Priority dex/ directory + recursive dataDir scan for dextricks / Superpack zips
         File dataDir = app.getDataDir();
         if (dataDir != null && dataDir.isDirectory()) {
+            File dexDir = new File(dataDir, "dex");
+            if (dexDir.isDirectory()) {
+                scanDirForDexFiles(dexDir, paths, 0);
+            }
             scanDirForDexFiles(dataDir, paths, 0);
         }
 
@@ -246,7 +256,7 @@ public final class DexTargetResolver {
         for (File child : children) {
             if (child.isDirectory()) {
                 scanDirForDexFiles(child, out, depth + 1);
-            } else if (child.isFile() && child.length() >= 112 && child.length() < 80_000_000L) {
+            } else if (child.isFile() && child.length() >= 112 && child.length() < 512_000_000L) {
                 String n = child.getName();
                 // Fast filename filter + strict magic byte check
                 if (n.endsWith(".dex") || n.endsWith(".jar") || n.endsWith(".apk")
