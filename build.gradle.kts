@@ -2,8 +2,8 @@ plugins {
     id("com.android.library") version "8.7.3" apply false
 }
 
-val moduleVersionName = "1.0.0"
-val moduleVersionCode = 100
+val moduleVersionName = "1.1.0"
+val moduleVersionCode = 110
 
 extra["moduleVersionName"] = moduleVersionName
 extra["moduleVersionCode"] = moduleVersionCode

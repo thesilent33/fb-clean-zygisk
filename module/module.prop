@@ -2,5 +2,6 @@ id=fb_clean_zygisk
 name=FB Clean (Ad & Feed Blocker)
 version=v1.1.0
 versionCode=110
-author=self-authored
+author=thesilent33
 description=Auditable Zygisk ad & feed blocker for official Facebook arm64-v8a (Android 13+, ReSukiSU + NeoZygisk / Magisk).
+updateJson=https://raw.githubusercontent.com/thesilent33/fb-clean-zygisk/main/update.json

@@ -1,10 +1,14 @@
-name: Build fb-clean-zygisk (arm64-v8a)
+name: Build & Release fb-clean-zygisk (arm64-v8a)
 
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -13,6 +17,19 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Validate release tag matches module.prop and update.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          PROP_VER=$(grep '^version=' module/module.prop | head -n1 | cut -d= -f2 | tr -d '\r')
+          JSON_VER=$(python3 -c 'import json; print(json.load(open("update.json"))["version"])')
+          echo "Tag=$TAG | module.prop=$PROP_VER | update.json=$JSON_VER"
+          if [ "$TAG" != "$PROP_VER" ] || [ "$TAG" != "$JSON_VER" ]; then
+            echo "ERROR: Tag ($TAG), module.prop ($PROP_VER), and update.json ($JSON_VER) must match!"
+            exit 1
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -72,3 +89,38 @@ jobs:
           name: fb-clean-zygisk-arm64
           path: build/distributions/fb-clean-zygisk-arm64.zip
           retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          OUT_DIR="build/release"
+          mkdir -p "$OUT_DIR"
+          VER_ZIP="${OUT_DIR}/fb-clean-zygisk-${TAG}-arm64.zip"
+          cp "build/distributions/fb-clean-zygisk-arm64.zip" "$VER_ZIP"
+          (cd "$OUT_DIR" && sha256sum "fb-clean-zygisk-${TAG}-arm64.zip" > SHA256SUMS.txt)
+          cat "${OUT_DIR}/SHA256SUMS.txt"
+
+          NOTES_FILE="${OUT_DIR}/release_notes.md"
+          python3 - "$TAG" "$NOTES_FILE" << 'PYEOF'
+          import re, sys
+          tag, out_path = sys.argv[1], sys.argv[2]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf"^## \[{re.escape(tag)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+          body = m.group(1).strip() if m else f"Release {tag}."
+          sha = open("build/release/SHA256SUMS.txt", encoding="utf-8").read().strip()
+          with open(out_path, "w", encoding="utf-8") as f:
+              f.write(body + "\n\n### Checksums (SHA-256)\n```\n" + sha + "\n```\n")
+          PYEOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$VER_ZIP" "${OUT_DIR}/SHA256SUMS.txt" --clobber
+            gh release edit "$TAG" --title "FB Clean ${TAG}" --notes-file "$NOTES_FILE"
+          else
+            gh release create "$TAG" "$VER_ZIP" "${OUT_DIR}/SHA256SUMS.txt" \
+              --title "FB Clean ${TAG}" \
+              --notes-file "$NOTES_FILE"
+          fi
