@@ -761,11 +761,10 @@ public final class AdFilterHooks {
                     break;
                 }
             }
-            for (String desc : cache.getMethods(DexTargetResolver.KEY_MTH_REELS_AD_BREAK_COORD)) {
-                String[] parts = DexCacheSchema.parseMethodDescriptor(desc);
-                if (parts != null) {
-                    adBreakCoordCls = parts[0];
-                    adBreakCoordMethod = parts[1];
+            for (String desc : cache.getClasses(DexTargetResolver.KEY_CLS_REELS_AD_BREAK)) {
+                String cn = DexCacheSchema.descriptorToClassName(desc);
+                if (cn != null) {
+                    adBreakCoordCls = cn;
                     source = "DexKit";
                     break;
                 }
@@ -848,11 +847,19 @@ public final class AdFilterHooks {
             }
         }
 
-        if (adBreakCoordCls != null && adBreakCoordMethod != null) {
+        if (adBreakCoordCls != null) {
             try {
                 Class<?> adBreakSched = cl.loadClass(adBreakCoordCls);
                 for (Method m : adBreakSched.getDeclaredMethods()) {
-                    if (adBreakCoordMethod.equals(m.getName()) && m.getReturnType() == void.class) {
+                    Class<?>[] pts = m.getParameterTypes();
+                    boolean matchesExact = adBreakCoordMethod != null && adBreakCoordMethod.equals(m.getName())
+                            && m.getReturnType() == void.class;
+                    boolean matchesSignature = adBreakCoordMethod == null
+                            && !Modifier.isStatic(m.getModifiers())
+                            && m.getReturnType() == void.class
+                            && pts.length == 4
+                            && pts[1] == Integer.class && pts[2] == Integer.class && pts[3] == boolean.class;
+                    if (matchesExact || matchesSignature) {
                         if (NativeBridge.hook(m, (thiz, params, orig) -> {
                             ModConfig cfg = configStore.getConfig();
                             if (cfg != null && cfg.blockReelsAds) {
@@ -862,6 +869,7 @@ public final class AdFilterHooks {
                             }
                             return NativeBridge.invokeBackup(orig, thiz, params);
                         }) != null) count++;
+                        break;
                     }
                 }
             } catch (Throwable ignored) {
@@ -1039,10 +1047,18 @@ public final class AdFilterHooks {
             }
             for (String desc : cache.getClasses(DexTargetResolver.KEY_CLS_AFFILIATE_FOOTER)) {
                 String cn = DexCacheSchema.descriptorToClassName(desc);
-                if (cn != null) {
-                    footerClsName = cn;
-                    source = "DexKit";
-                    break;
+                if (cn == null) continue;
+                try {
+                    Class<?> cand = cl.loadClass(cn);
+                    for (Method m : cand.getDeclaredMethods()) {
+                        if (m.getName().startsWith("isFooterHidden$") && m.getReturnType() == boolean.class) {
+                            footerClsName = cn;
+                            source = "DexKit";
+                            break;
+                        }
+                    }
+                    if (footerClsName != null) break;
+                } catch (Throwable ignored) {
                 }
             }
         }

@@ -35,13 +35,13 @@ public final class DexTargetResolver {
     public static final String KEY_CLS_AFFILIATE_FOOTER = "affiliate_footer";
     public static final String KEY_CLS_PROFILE_RENDERER = "profile_renderer";
     public static final String KEY_CLS_INDICATOR_PILL = "indicator_pill";
+    public static final String KEY_CLS_REELS_AD_BREAK = "reels_ad_break";
 
     public static final String KEY_MTH_FUC_ADD_TAIL = "fuc_add_tail";
     public static final String KEY_MTH_FUC_MGR_INSERT = "fuc_mgr_insert";
     public static final String KEY_MTH_REELS_MAYBE_INSERT_ADS = "reels_maybe_insert_ads";
     public static final String KEY_MTH_REELS_INSERT_MIDCARD = "reels_insert_midcard";
     public static final String KEY_MTH_REELS_REALTIME_ADS = "reels_realtime_ads";
-    public static final String KEY_MTH_REELS_AD_BREAK_COORD = "reels_ad_break_coord";
     public static final String KEY_MTH_INDICATOR_PILL_NAMES = "indicator_pill_names";
     public static final String KEY_MTH_PROFILE_RENDER = "profile_render";
 
@@ -98,9 +98,10 @@ public final class DexTargetResolver {
         // Exact, version-resilient string anchors for obfuscated Facebook X.* ad/feed classes & methods
         Map<String, String[]> classQueries = new LinkedHashMap<>();
         classQueries.put(KEY_CLS_FUC_MGR, new String[]{"FeedUnitCollectionManager", "Edge not added to FUC"});
-        classQueries.put(KEY_CLS_AFFILIATE_FOOTER, new String[]{"SingleMediaAttachmentSizingStyleInfo", " from tracking codes JSON"});
+        classQueries.put(KEY_CLS_AFFILIATE_FOOTER, new String[]{"SingleMediaAttachmentSizingStyleInfo"});
         classQueries.put(KEY_CLS_PROFILE_RENDERER, new String[]{"sponsored_timeline_stories_test_key", "timeline_story_component"});
         classQueries.put(KEY_CLS_INDICATOR_PILL, new String[]{"WatchAdsFloatingCtaPlugin", "OrganicAffiliateFloatingCtaPlugin"});
+        classQueries.put(KEY_CLS_REELS_AD_BREAK, new String[]{"ProfileReelsAsyncAdsQuery", "MAIN_PROFILE_TAB_VDD"});
 
         Map<String, String[]> methodQueries = new LinkedHashMap<>();
         methodQueries.put(KEY_MTH_FUC_ADD_TAIL, new String[]{"FeedUnitCollection.addElementAtTail"});
@@ -108,7 +109,6 @@ public final class DexTargetResolver {
         methodQueries.put(KEY_MTH_REELS_MAYBE_INSERT_ADS, new String[]{"VideoHomeDataControllerImpl.maybeInsertAds"});
         methodQueries.put(KEY_MTH_REELS_INSERT_MIDCARD, new String[]{"VideoHomeDataControllerImpl.insertSusMidcard"});
         methodQueries.put(KEY_MTH_REELS_REALTIME_ADS, new String[]{"VideoHomeDataControllerImpl.renderFbShortsRealtimeIntentAds"});
-        methodQueries.put(KEY_MTH_REELS_AD_BREAK_COORD, new String[]{"VideoFeedUnitFeedCSRDataLoaderAdapter.createOdinReelsCSRCoordinator"});
         methodQueries.put(KEY_MTH_INDICATOR_PILL_NAMES, new String[]{"WatchAdsFloatingCtaPlugin", "OrganicAffiliateFloatingCtaPlugin"});
         methodQueries.put(KEY_MTH_PROFILE_RENDER, new String[]{"sponsored_timeline_stories_test_key", "timeline_story_component"});
 

@@ -11,7 +11,7 @@ import java.util.Map;
  * Serializable cache of DexKit-resolved class and method descriptors per Facebook versionCode.
  */
 public final class DexCacheSchema {
-    public static final int CACHE_SCHEMA_VERSION = 2;
+    public static final int CACHE_SCHEMA_VERSION = 3;
 
     public int cacheSchemaVersion = CACHE_SCHEMA_VERSION;
     public long versionCode;
