@@ -70,8 +70,8 @@ bool initArtHookEngine(JNIEnv *env) {
         .art_symbol_prefix_resolver = [&art](std::string_view prefix) -> void * {
             return art.getSymbolPrefixAddress(prefix);
         },
-        .generated_class_name = "FBCleanHooker_",
-        .generated_source_name = "FBClean",
+        .generated_class_name = "LspHooker_",
+        .generated_source_name = "",
         .generated_field_name = "hooker",
         .generated_method_name = "{target}",
     };

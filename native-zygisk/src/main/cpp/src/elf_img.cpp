@@ -1,6 +1,7 @@
 #include "include/elf_img.hpp"
 #include "include/fbclean_log.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <elf.h>
@@ -74,7 +75,14 @@ ElfImg::ElfImg(std::string_view librarySuffix) {
                 }
             }
         }
+        symbols_.reserve(16384);
         indexElfBuffer(base, fileSize, true);
+        std::sort(symbols_.begin(), symbols_.end(),
+                  [](const auto &a, const auto &b) { return a.first < b.first; });
+        symbols_.erase(
+            std::unique(symbols_.begin(), symbols_.end(),
+                        [](const auto &a, const auto &b) { return a.first == b.first; }),
+            symbols_.end());
         valid_ = !symbols_.empty();
         LOGI("ElfImg: indexed %zu symbols from %s (base=0x%lx, bias=0x%lx)",
              symbols_.size(), libPath_.c_str(),
@@ -167,7 +175,7 @@ void ElfImg::indexElfBuffer(const uint8_t *base, size_t size, bool parseDebugDat
                 const char *name = strtab + sym.st_name;
                 if (name[0] == '\0') continue;
                 uintptr_t addr = static_cast<uintptr_t>(loadBias_ + static_cast<intptr_t>(sym.st_value));
-                symbols_.emplace(name, addr);
+                symbols_.emplace_back(name, addr);
             }
         } else if (parseDebugData && shstrtab != nullptr && sh.sh_name < shstrtabSize) {
             const char *secName = shstrtab + sh.sh_name;
@@ -233,20 +241,21 @@ bool ElfImg::decompressXz(const uint8_t *src, size_t srcLen, std::vector<uint8_t
 }
 
 void *ElfImg::getSymbolAddress(std::string_view symbolName) const {
-    auto it = symbols_.find(std::string(symbolName));
-    if (it == symbols_.end()) return nullptr;
+    auto it = std::lower_bound(
+        symbols_.begin(), symbols_.end(), symbolName,
+        [](const auto &entry, std::string_view key) { return entry.first < key; });
+    if (it == symbols_.end() || it->first != symbolName) return nullptr;
     return reinterpret_cast<void *>(it->second);
 }
 
 void *ElfImg::getSymbolPrefixAddress(std::string_view symbolPrefix) const {
-    if (void *exact = getSymbolAddress(symbolPrefix); exact != nullptr) {
-        return exact;
-    }
-    for (const auto &kv : symbols_) {
-        if (kv.first.size() >= symbolPrefix.size() &&
-            kv.first.compare(0, symbolPrefix.size(), symbolPrefix) == 0) {
-            return reinterpret_cast<void *>(kv.second);
-        }
+    auto it = std::lower_bound(
+        symbols_.begin(), symbols_.end(), symbolPrefix,
+        [](const auto &entry, std::string_view key) { return entry.first < key; });
+    if (it != symbols_.end() &&
+        it->first.size() >= symbolPrefix.size() &&
+        it->first.compare(0, symbolPrefix.size(), symbolPrefix) == 0) {
+        return reinterpret_cast<void *>(it->second);
     }
     return nullptr;
 }

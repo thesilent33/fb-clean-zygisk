@@ -103,4 +103,44 @@ class FeedFilterEngineTest {
         assertEquals(BlockReason.STORIES_IN_FEED, FeedFilterEngine.evaluate(
                 cfg, UnitSignals.builder(Surface.NEWS_FEED).category("FB_STORIES").build()));
     }
+
+    @Test
+    void topStoriesHeaderIsIndependentOfInlineStoriesInFeed() {
+        ModConfig cfg = ModConfig.defaults();
+        cfg.blockStoriesInFeed = true;
+        cfg.blockTopStoriesHeader = false;
+
+        UnitSignals topTray = UnitSignals.builder(Surface.NEWS_FEED)
+                .typeName("StoriesTrayFeedUnit")
+                .topStoriesHeader(true)
+                .build();
+        UnitSignals inlineStory = UnitSignals.builder(Surface.NEWS_FEED)
+                .typeName("StoriesTrayFeedUnit")
+                .topStoriesHeader(false)
+                .build();
+
+        assertEquals(BlockReason.NONE, FeedFilterEngine.evaluate(cfg, topTray));
+        assertEquals(BlockReason.STORIES_IN_FEED, FeedFilterEngine.evaluate(cfg, inlineStory));
+
+        cfg.blockStoriesInFeed = false;
+        cfg.blockTopStoriesHeader = true;
+        assertEquals(BlockReason.TOP_STORIES_HEADER, FeedFilterEngine.evaluate(cfg, topTray));
+        assertEquals(BlockReason.NONE, FeedFilterEngine.evaluate(cfg, inlineStory));
+    }
+
+    @Test
+    void allTogglesOffFastPathsCleanly() {
+        ModConfig cfg = new ModConfig();
+        cfg.blockSponsoredPosts = false;
+        cfg.blockPromotedPosts = false;
+        cfg.blockSuggestedPosts = false;
+        cfg.blockAffiliateCards = false;
+        cfg.blockMarketplaceAds = false;
+        cfg.blockProfileSponsored = false;
+        cfg.blockSearchSponsored = false;
+        cfg.blockReelsAds = false;
+        assertFalse(cfg.hasAnyActiveRule());
+        assertEquals(BlockReason.NONE, FeedFilterEngine.evaluate(
+                cfg, UnitSignals.builder(Surface.NEWS_FEED).sponsored(true).build()));
+    }
 }

@@ -23,11 +23,27 @@ import java.util.Set;
 
 /**
  * 3-source DEX discovery (base.apk + ClassLoader reflection + recursive dataDir dextricks scan)
- * backed by statically linked C++ DexKit and per-versionCode JSON caching.
+ * backed by statically linked C++ DexKit and per-versionCode atomic JSON caching.
+ * Resolves all obfuscated Facebook X.* classes and methods via unique literal string anchors.
  */
 public final class DexTargetResolver {
     private static final String TAG = "FBClean";
     private static final String CACHE_PREFIX = "fbclean_dexcache_";
+
+    // Canonical DexKit query keys consumed by AdFilterHooks
+    public static final String KEY_CLS_FUC_MGR = "fuc_mgr";
+    public static final String KEY_CLS_AFFILIATE_FOOTER = "affiliate_footer";
+    public static final String KEY_CLS_PROFILE_RENDERER = "profile_renderer";
+    public static final String KEY_CLS_INDICATOR_PILL = "indicator_pill";
+
+    public static final String KEY_MTH_FUC_ADD_TAIL = "fuc_add_tail";
+    public static final String KEY_MTH_FUC_MGR_INSERT = "fuc_mgr_insert";
+    public static final String KEY_MTH_REELS_MAYBE_INSERT_ADS = "reels_maybe_insert_ads";
+    public static final String KEY_MTH_REELS_INSERT_MIDCARD = "reels_insert_midcard";
+    public static final String KEY_MTH_REELS_REALTIME_ADS = "reels_realtime_ads";
+    public static final String KEY_MTH_REELS_AD_BREAK_COORD = "reels_ad_break_coord";
+    public static final String KEY_MTH_INDICATOR_PILL_NAMES = "indicator_pill_names";
+    public static final String KEY_MTH_PROFILE_RENDER = "profile_render";
 
     private final Application app;
     private volatile DexCacheSchema cachedResult;
@@ -60,60 +76,57 @@ public final class DexTargetResolver {
                         && loaded.versionCode == versionCode
                         && loaded.scannedDexCount > 1) {
                     cachedResult = loaded;
-                    Log.i(TAG, "Loaded DexKit cache for v" + versionCode
+                    Log.i(TAG, "Loaded DexKit cache v" + loaded.cacheSchemaVersion + " for FB " + versionCode
                             + " (dexCount=" + loaded.scannedDexCount
                             + ", targets=" + loaded.totalDiscoveredTargets() + ")");
                     return loaded;
                 }
             } catch (Throwable t) {
-                Log.w(TAG, "Invalid DexKit cache file, will rescan", t);
+                Log.w(TAG, "Invalid or outdated DexKit cache file, rescanning", t);
             }
         }
 
         long t0 = System.currentTimeMillis();
         List<String> dexPaths = discoverAllDexSources();
         Log.i(TAG, "Discovered " + dexPaths.size() + " candidate APK/DEX paths for v" + versionCode);
-        for (String p : dexPaths) {
-            Log.d(TAG, "  DEX source: " + p);
+        if (Log.isLoggable(TAG, Log.VERBOSE)) {
+            for (String p : dexPaths) {
+                Log.d(TAG, "  DEX source: " + p);
+            }
         }
 
-        // Targeted diagnostic & hook discovery signatures for Facebook 590.1.0.55.111
+        // Exact, version-resilient string anchors for obfuscated Facebook X.* ad/feed classes & methods
         Map<String, String[]> classQueries = new LinkedHashMap<>();
-        classQueries.put("marketplace_relay", new String[]{"RelayFBNetwork_Marketplace"});
-        classQueries.put("feed_unit_edge", new String[]{"GraphQLFeedUnitEdge"});
-        classQueries.put("pymk_unit", new String[]{"PeopleYouMayKnow"});
-        classQueries.put("sponsored_data", new String[]{"SponsoredData"});
-        classQueries.put("reels_shorts_ad", new String[]{"fb_shorts_ad"});
-        classQueries.put("reels_sponsored_unit", new String[]{"FbShorts", "SponsoredData"});
-        classQueries.put("stories_tray_unit", new String[]{"StoriesTrayFeedUnit"});
-        classQueries.put("affiliate_unit", new String[]{"affiliate_"});
-        classQueries.put("tab_bar_layout", new String[]{"TabBarContainerLayout"});
+        classQueries.put(KEY_CLS_FUC_MGR, new String[]{"FeedUnitCollectionManager", "Edge not added to FUC"});
+        classQueries.put(KEY_CLS_AFFILIATE_FOOTER, new String[]{"SingleMediaAttachmentSizingStyleInfo", " from tracking codes JSON"});
+        classQueries.put(KEY_CLS_PROFILE_RENDERER, new String[]{"sponsored_timeline_stories_test_key", "timeline_story_component"});
+        classQueries.put(KEY_CLS_INDICATOR_PILL, new String[]{"WatchAdsFloatingCtaPlugin", "OrganicAffiliateFloatingCtaPlugin"});
 
         Map<String, String[]> methodQueries = new LinkedHashMap<>();
-        methodQueries.put("feed_category_check", new String[]{"SPONSORED", "ENGAGEMENT"});
-        methodQueries.put("feed_sponsored_check", new String[]{"SponsoredData"});
-        methodQueries.put("feed_is_sponsored", new String[]{"isSponsored"});
-        methodQueries.put("marketplace_ad_req", new String[]{"RelayFBNetwork_Marketplace"});
-        methodQueries.put("search_sponsored", new String[]{"search_sponsored"});
-        methodQueries.put("profile_sponsored", new String[]{"profile_sponsored"});
-        methodQueries.put("reels_sponsored", new String[]{"sponsored_reels"});
-        methodQueries.put("pymk_feed_unit", new String[]{"PeopleYouMayKnowFeedUnit"});
-        methodQueries.put("suggested_feed_unit", new String[]{"SUGGESTED_FOR_YOU"});
+        methodQueries.put(KEY_MTH_FUC_ADD_TAIL, new String[]{"FeedUnitCollection.addElementAtTail"});
+        methodQueries.put(KEY_MTH_FUC_MGR_INSERT, new String[]{"FeedUnitCollectionManager", "Edge not added to FUC"});
+        methodQueries.put(KEY_MTH_REELS_MAYBE_INSERT_ADS, new String[]{"VideoHomeDataControllerImpl.maybeInsertAds"});
+        methodQueries.put(KEY_MTH_REELS_INSERT_MIDCARD, new String[]{"VideoHomeDataControllerImpl.insertSusMidcard"});
+        methodQueries.put(KEY_MTH_REELS_REALTIME_ADS, new String[]{"VideoHomeDataControllerImpl.renderFbShortsRealtimeIntentAds"});
+        methodQueries.put(KEY_MTH_REELS_AD_BREAK_COORD, new String[]{"VideoFeedUnitFeedCSRDataLoaderAdapter.createOdinReelsCSRCoordinator"});
+        methodQueries.put(KEY_MTH_INDICATOR_PILL_NAMES, new String[]{"WatchAdsFloatingCtaPlugin", "OrganicAffiliateFloatingCtaPlugin"});
+        methodQueries.put(KEY_MTH_PROFILE_RENDER, new String[]{"sponsored_timeline_stories_test_key", "timeline_story_component"});
 
         String[] cKeys = classQueries.keySet().toArray(new String[0]);
         String[][] cVals = classQueries.values().toArray(new String[0][]);
         String[] mKeys = methodQueries.keySet().toArray(new String[0]);
         String[][] mVals = methodQueries.values().toArray(new String[0][]);
 
-        String rawJson = NativeBridge.nativeScanDexPaths(
+        byte[] rawUtf8 = NativeBridge.nativeScanDexPaths(
                 dexPaths.toArray(new String[0]), cKeys, cVals, mKeys, mVals);
         long elapsed = System.currentTimeMillis() - t0;
 
         DexCacheSchema result = new DexCacheSchema();
         result.versionCode = versionCode;
         result.scanTimeMs = elapsed;
-        if (rawJson != null && !rawJson.isEmpty()) {
+        if (rawUtf8 != null && rawUtf8.length > 0) {
             try {
+                String rawJson = new String(rawUtf8, StandardCharsets.UTF_8);
                 DexCacheSchema parsed = DexCacheSchema.fromJson(rawJson);
                 result.scannedDexCount = parsed.scannedDexCount;
                 result.classes = parsed.classes;
@@ -124,7 +137,7 @@ public final class DexTargetResolver {
         }
 
         cachedResult = result;
-        saveCache(cacheFile, result);
+        saveCacheAtomic(cacheFile, result);
         logScanSummary(result);
         return result;
     }
@@ -157,7 +170,7 @@ public final class DexTargetResolver {
      * Collects DEX/APK paths from:
      * 1) ApplicationInfo sourceDir / splitSourceDirs
      * 2) Active ClassLoader reflection (including Facebook's custom MultiDexClassLoader)
-     * 3) Recursive dataDir scan for unpacked dextricks/Superpack .dex & .zip/.jar files
+     * 3) Priority dataDir/dex/ scan + single-pass dataDir scan (without double-scanning dex/)
      */
     private List<String> discoverAllDexSources() {
         Set<String> paths = new LinkedHashSet<>();
@@ -178,14 +191,14 @@ public final class DexTargetResolver {
         // Source 2: Reflect over ClassLoader chain
         collectPathsFromClassLoader(app.getClassLoader(), paths);
 
-        // Source 3: Priority dex/ directory + recursive dataDir scan for dextricks / Superpack zips
+        // Source 3: Priority dex/ directory first, then remaining dataDir without re-entering dex/
         File dataDir = app.getDataDir();
         if (dataDir != null && dataDir.isDirectory()) {
             File dexDir = new File(dataDir, "dex");
             if (dexDir.isDirectory()) {
-                scanDirForDexFiles(dexDir, paths, 0);
+                scanDirForDexFiles(dexDir, paths, 0, false);
             }
-            scanDirForDexFiles(dataDir, paths, 0);
+            scanDirForDexFiles(dataDir, paths, 0, true);
         }
 
         return new ArrayList<>(paths);
@@ -243,22 +256,25 @@ public final class DexTargetResolver {
         }
     }
 
-    private void scanDirForDexFiles(File dir, Set<String> out, int depth) {
+    private void scanDirForDexFiles(File dir, Set<String> out, int depth, boolean skipTopDexDir) {
         if (depth > 4 || dir == null || !dir.isDirectory()) return;
         String dirName = dir.getName();
-        // Skip irrelevant large media/cache folders to keep startup fast
+        // Skip irrelevant large media/cache/webview folders and avoid double-scanning dex/
         if (dirName.equals("databases") || dirName.equals("shared_prefs")
-                || dirName.equals("lib") || dirName.equals("cache")) {
+                || dirName.equals("lib") || dirName.equals("cache")
+                || dirName.equals("code_cache") || dirName.equals("no_backup")
+                || dirName.equals("app_webview") || dirName.equals("app_light_prefs")
+                || dirName.equals("app_minidumps")
+                || (skipTopDexDir && depth == 1 && dirName.equals("dex"))) {
             return;
         }
         File[] children = dir.listFiles();
         if (children == null) return;
         for (File child : children) {
             if (child.isDirectory()) {
-                scanDirForDexFiles(child, out, depth + 1);
+                scanDirForDexFiles(child, out, depth + 1, skipTopDexDir);
             } else if (child.isFile() && child.length() >= 112 && child.length() < 512_000_000L) {
                 String n = child.getName();
-                // Fast filename filter + strict magic byte check
                 if (n.endsWith(".dex") || n.endsWith(".jar") || n.endsWith(".apk")
                         || n.endsWith(".zip") || n.contains("dex")) {
                     if (isDexOrZipFile(child)) {
@@ -282,11 +298,23 @@ public final class DexTargetResolver {
         }
     }
 
-    private void saveCache(File file, DexCacheSchema cache) {
-        try (FileOutputStream fos = new FileOutputStream(file)) {
+    private void saveCacheAtomic(File file, DexCacheSchema cache) {
+        File tmp = new File(file.getParentFile(), file.getName() + ".tmp");
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
             fos.write(cache.toJson().getBytes(StandardCharsets.UTF_8));
+            fos.getFD().sync();
         } catch (Throwable t) {
-            Log.w(TAG, "Failed saving DexKit cache", t);
+            Log.w(TAG, "Failed saving temp DexKit cache", t);
+            return;
+        }
+        if (!tmp.renameTo(file)) {
+            try (FileOutputStream fos = new FileOutputStream(file)) {
+                fos.write(cache.toJson().getBytes(StandardCharsets.UTF_8));
+            } catch (Throwable t) {
+                Log.w(TAG, "Fallback save DexKit cache failed", t);
+            }
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
         }
     }
 
@@ -295,17 +323,17 @@ public final class DexTargetResolver {
                 + r.scannedDexCount + ", totalTargets=" + r.totalDiscoveredTargets());
         for (Map.Entry<String, List<String>> e : r.classes.entrySet()) {
             Log.i(TAG, "  [Class] " + e.getKey() + " -> " + e.getValue().size()
-                    + " matches " + preview(e.getValue()));
+                    + " " + preview(e.getValue()));
         }
         for (Map.Entry<String, List<String>> e : r.methods.entrySet()) {
             Log.i(TAG, "  [Method] " + e.getKey() + " -> " + e.getValue().size()
-                    + " matches " + preview(e.getValue()));
+                    + " " + preview(e.getValue()));
         }
     }
 
     private static String preview(List<String> list) {
         if (list == null || list.isEmpty()) return "[]";
-        int limit = Math.min(3, list.size());
+        int limit = Math.min(2, list.size());
         return list.subList(0, limit).toString();
     }
 

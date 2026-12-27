@@ -82,8 +82,7 @@ add_custom_target(dexkit_isolated_target DEPENDS "${DEXKIT_ISOLATED_OBJ}")
 FetchContent_Declare(
     xz_embedded
     GIT_REPOSITORY https://github.com/tukaani-project/xz-embedded.git
-    GIT_TAG master
-    GIT_SHALLOW TRUE
+    GIT_TAG 52f2742ffcc8e19ad8fed94c03b8b16337b28bd0
 )
 FetchContent_Populate(xz_embedded)
 
@@ -126,6 +125,8 @@ target_include_directories(fbclean_zygisk PRIVATE
 
 target_compile_options(fbclean_zygisk PRIVATE
     -O2
+    -D_FORTIFY_SOURCE=2
+    -fstack-protector-strong
     -fvisibility=hidden
     -fvisibility-inlines-hidden
     -ffunction-sections
@@ -138,6 +139,9 @@ target_compile_options(fbclean_zygisk PRIVATE
 target_link_options(fbclean_zygisk PRIVATE
     -Wl,--gc-sections
     -Wl,--exclude-libs,ALL
+    -Wl,-z,relro
+    -Wl,-z,now
+    -Wl,-z,noexecstack
     -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map
 )
 

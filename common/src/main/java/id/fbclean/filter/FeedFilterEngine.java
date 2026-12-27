@@ -6,6 +6,7 @@ import java.util.Locale;
 
 /**
  * Pure decision engine classifying Facebook GraphQL / feed units against {@link ModConfig}.
+ * Uses zero-allocation case-insensitive substring checks on hot paths.
  */
 public final class FeedFilterEngine {
 
@@ -115,61 +116,26 @@ public final class FeedFilterEngine {
     }
 
     public static BlockReason evaluate(ModConfig cfg, UnitSignals s) {
-        if (cfg == null || s == null) return BlockReason.NONE;
+        if (cfg == null || s == null || !cfg.hasAnyActiveRule()) return BlockReason.NONE;
 
-        String upperType = s.typeName.toUpperCase(Locale.ROOT);
-        String upperCat = s.category.toUpperCase(Locale.ROOT);
+        String type = s.typeName;
+        String cat = s.category;
 
         boolean isSponsored = s.sponsored
-                || upperCat.contains("SPONSORED")
-                || upperType.contains("SPONSORED")
-                || upperType.contains("FBMULTIADSFEEDUNIT")
-                || upperType.contains("SEARCH_ADS")
-                || upperType.contains("SHOPPABLE_ADS");
+                || containsIgnoreCase(cat, "SPONSORED")
+                || containsIgnoreCase(type, "SPONSORED")
+                || containsIgnoreCase(type, "FBMULTIADSFEEDUNIT")
+                || containsIgnoreCase(type, "SEARCH_ADS")
+                || containsIgnoreCase(type, "SHOPPABLE_ADS");
         boolean isPromoted = s.promoted
-                || upperCat.contains("PROMOT")
-                || upperType.contains("PROMOTED")
-                || upperType.contains("BOOSTEDLISTING")
-                || upperType.contains("QUICKPROMOTION");
-        boolean isSuggested = s.suggested
-                || upperCat.contains("ENGAGEMENT")
-                || upperCat.contains("SUGGESTED")
-                || upperCat.contains("FRIENDLY_FEED_MID_CARD")
-                || upperCat.contains("INJECTED_STORY")
-                || upperCat.contains("SHOWCASE")
-                || upperType.contains("SUGGESTED")
-                || upperType.contains("SHOWCASE_GROUP_DIGEST");
-        boolean isAffiliate = s.affiliate
-                || upperType.contains("AFFILIATE")
-                || upperType.contains("SHOPPING_PRODUCT")
-                || upperType.contains("COMMERCE_PRODUCT");
-        boolean isPymk = s.pymk
-                || upperType.contains("PEOPLEYOUMAYKNOW")
-                || upperType.contains("PYMK")
-                || upperType.contains("FRIENDSYOUMAYKNOW")
-                || upperType.contains("FRIENDREQUESTSFEEDUNIT")
-                || upperType.contains("PYMGF")
-                || upperType.contains("PAGESYOUMAYLIKE")
-                || upperType.contains("PYML");
-        boolean isReels = s.reelsUnit
-                || upperCat.contains("FB_SHORTS")
-                || upperCat.contains("REELS")
-                || upperType.contains("FBSHORTS")
-                || upperType.contains("REELS")
-                || upperType.contains("FANHUBREELS")
-                || upperType.contains("RIFU")
-                || upperType.contains("SHORTFORMVIDEO");
-        boolean isStories = s.storiesUnit
-                || upperCat.contains("FB_STORIES")
-                || upperCat.contains("STORIES_TRAY")
-                || upperType.contains("STORIESTRAY")
-                || upperType.contains("STORIESONECOLUMN")
-                || upperType.contains("STORIESSINGLEBUCKET")
-                || upperType.contains("FEEDSTORIES");
+                || containsIgnoreCase(cat, "PROMOT")
+                || containsIgnoreCase(type, "PROMOTED")
+                || containsIgnoreCase(type, "BOOSTEDLISTING")
+                || containsIgnoreCase(type, "QUICKPROMOTION");
 
         switch (s.surface) {
             case MARKETPLACE:
-                if (cfg.blockMarketplaceAds && (isSponsored || isPromoted || upperType.contains("MARKETPLACE_AD"))) {
+                if (cfg.blockMarketplaceAds && (isSponsored || isPromoted || containsIgnoreCase(type, "MARKETPLACE_AD"))) {
                     return BlockReason.MARKETPLACE_AD;
                 }
                 break;
@@ -192,20 +158,92 @@ public final class FeedFilterEngine {
             default:
                 if (cfg.blockSponsoredPosts && isSponsored) return BlockReason.SPONSORED_POST;
                 if (cfg.blockPromotedPosts && isPromoted) return BlockReason.PROMOTED_POST;
-                if (cfg.blockAffiliateCards && isAffiliate) return BlockReason.AFFILIATE_CARD;
-                if (cfg.blockSuggestedPosts && isSuggested) return BlockReason.SUGGESTED_POST;
-                if (cfg.blockPymk && isPymk) return BlockReason.PYMK;
-                if (cfg.blockTopStoriesHeader && s.topStoriesHeader) return BlockReason.TOP_STORIES_HEADER;
-                if (cfg.blockReelsInFeed && isReels) return BlockReason.REELS_IN_FEED;
-                if (cfg.blockStoriesInFeed && isStories) return BlockReason.STORIES_IN_FEED;
+                if (cfg.blockAffiliateCards && isAffiliateUnit(s, type)) return BlockReason.AFFILIATE_CARD;
+                if (cfg.blockSuggestedPosts && isSuggestedUnit(s, type, cat)) return BlockReason.SUGGESTED_POST;
+                if (cfg.blockPymk && isPymkUnit(s, type)) return BlockReason.PYMK;
+                if (s.topStoriesHeader) {
+                    if (cfg.blockTopStoriesHeader) return BlockReason.TOP_STORIES_HEADER;
+                } else if (cfg.blockStoriesInFeed && isStoriesUnit(s, type, cat)) {
+                    return BlockReason.STORIES_IN_FEED;
+                }
+                if (cfg.blockReelsInFeed && isReelsUnit(s, type, cat)) return BlockReason.REELS_IN_FEED;
                 if (cfg.blockGroupPosts && s.groupPost) return BlockReason.GROUP_POST;
                 break;
         }
 
-        if (matchesKeyword(cfg.keywordFilters, s.visibleText) != null) {
+        if (matchesKeyword(cfg, s.visibleText) != null) {
             return BlockReason.KEYWORD_MATCH;
         }
         return BlockReason.NONE;
+    }
+
+    private static boolean isSuggestedUnit(UnitSignals s, String type, String cat) {
+        return s.suggested
+                || containsIgnoreCase(cat, "ENGAGEMENT")
+                || containsIgnoreCase(cat, "SUGGESTED")
+                || containsIgnoreCase(cat, "FRIENDLY_FEED_MID_CARD")
+                || containsIgnoreCase(cat, "INJECTED_STORY")
+                || containsIgnoreCase(cat, "SHOWCASE")
+                || containsIgnoreCase(type, "SUGGESTED")
+                || containsIgnoreCase(type, "SHOWCASE_GROUP_DIGEST");
+    }
+
+    private static boolean isAffiliateUnit(UnitSignals s, String type) {
+        return s.affiliate
+                || containsIgnoreCase(type, "AFFILIATE")
+                || containsIgnoreCase(type, "SHOPPING_PRODUCT")
+                || containsIgnoreCase(type, "COMMERCE_PRODUCT");
+    }
+
+    private static boolean isPymkUnit(UnitSignals s, String type) {
+        return s.pymk
+                || containsIgnoreCase(type, "PEOPLEYOUMAYKNOW")
+                || containsIgnoreCase(type, "PYMK")
+                || containsIgnoreCase(type, "FRIENDSYOUMAYKNOW")
+                || containsIgnoreCase(type, "FRIENDREQUESTSFEEDUNIT")
+                || containsIgnoreCase(type, "PYMGF")
+                || containsIgnoreCase(type, "PAGESYOUMAYLIKE")
+                || containsIgnoreCase(type, "PYML");
+    }
+
+    private static boolean isReelsUnit(UnitSignals s, String type, String cat) {
+        return s.reelsUnit
+                || containsIgnoreCase(cat, "FB_SHORTS")
+                || containsIgnoreCase(cat, "REELS")
+                || containsIgnoreCase(type, "FBSHORTS")
+                || containsIgnoreCase(type, "REELS")
+                || containsIgnoreCase(type, "FANHUBREELS")
+                || containsIgnoreCase(type, "RIFU")
+                || containsIgnoreCase(type, "SHORTFORMVIDEO");
+    }
+
+    public static boolean isStoriesTypeOrCategory(String type, String cat) {
+        return containsIgnoreCase(cat, "FB_STORIES")
+                || containsIgnoreCase(cat, "STORIES_TRAY")
+                || containsIgnoreCase(type, "STORIESTRAY")
+                || containsIgnoreCase(type, "STORIESONECOLUMN")
+                || containsIgnoreCase(type, "STORIESSINGLEBUCKET")
+                || containsIgnoreCase(type, "FEEDSTORIES");
+    }
+
+    private static boolean isStoriesUnit(UnitSignals s, String type, String cat) {
+        return s.storiesUnit || isStoriesTypeOrCategory(type, cat);
+    }
+
+    public static String matchesKeyword(ModConfig cfg, String visibleText) {
+        if (cfg == null || visibleText == null || visibleText.isEmpty()) {
+            return null;
+        }
+        String[] lowerKws = cfg.getLowerKeywordFilters();
+        if (lowerKws.length == 0) return null;
+        String lowerText = visibleText.toLowerCase(Locale.ROOT);
+        for (int i = 0; i < lowerKws.length; i++) {
+            String kw = lowerKws[i];
+            if (!kw.isEmpty() && lowerText.contains(kw)) {
+                return cfg.keywordFilters.get(i);
+            }
+        }
+        return null;
     }
 
     public static String matchesKeyword(List<String> keywords, String visibleText) {
@@ -222,5 +260,19 @@ public final class FeedFilterEngine {
             }
         }
         return null;
+    }
+
+    public static boolean containsIgnoreCase(String haystack, String needle) {
+        if (haystack == null || needle == null) return false;
+        int nLen = needle.length();
+        if (nLen == 0) return true;
+        int max = haystack.length() - nLen;
+        if (max < 0) return false;
+        for (int i = 0; i <= max; i++) {
+            if (haystack.regionMatches(true, i, needle, 0, nLen)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

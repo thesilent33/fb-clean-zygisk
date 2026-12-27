@@ -23,5 +23,21 @@ class DexCacheSchemaTest {
         assertEquals(1450L, restored.scanTimeMs);
         assertEquals(Collections.singletonList("LX/Abc;"), restored.classes.get("marketplace_relay"));
         assertEquals(3, restored.totalDiscoveredTargets());
+        assertEquals(DexCacheSchema.CACHE_SCHEMA_VERSION, restored.cacheSchemaVersion);
+    }
+
+    @Test
+    void parsesDexClassAndMethodDescriptors() {
+        assertEquals("X.01bC", DexCacheSchema.descriptorToClassName("LX/01bC;"));
+        assertEquals("com.facebook.graphql.model.GraphQLStory",
+                DexCacheSchema.descriptorToClassName("Lcom/facebook/graphql/model/GraphQLStory;"));
+
+        String[] parsed = DexCacheSchema.parseMethodDescriptor(
+                "LX/01bC;->A0K(Lcom/facebook/graphql/model/GraphQLFeedUnitEdge;)Z");
+        assertNotNull(parsed);
+        assertEquals("X.01bC", parsed[0]);
+        assertEquals("A0K", parsed[1]);
+        assertEquals("(Lcom/facebook/graphql/model/GraphQLFeedUnitEdge;)Z", parsed[2]);
+        assertNull(DexCacheSchema.parseMethodDescriptor("malformed"));
     }
 }

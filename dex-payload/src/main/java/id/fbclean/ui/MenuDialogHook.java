@@ -43,10 +43,9 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
+import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -81,7 +80,7 @@ public final class MenuDialogHook {
     private final Runnable onRescanRequested;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean dialogShowing = new AtomicBoolean(false);
-    private final Set<Activity> wrappedActivities = Collections.newSetFromMap(new WeakHashMap<>());
+    private final Map<Activity, Window.Callback> installedProxies = new WeakHashMap<>();
 
     public MenuDialogHook(ConfigStore configStore,
                           DexTargetResolver resolver,
@@ -132,12 +131,13 @@ public final class MenuDialogHook {
 
     private void installWindowTrigger(Activity activity) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
-        if (wrappedActivities.contains(activity)) return;
 
         Window window = activity.getWindow();
         if (window == null) return;
         Window.Callback orig = window.getCallback();
         if (orig == null) return;
+        // Skip only if our exact proxy is still the active Window.Callback; re-wrap if FB replaced it
+        if (orig == installedProxies.get(activity)) return;
 
         final int touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
         final WeakReference<Activity> actRef = new WeakReference<>(activity);
@@ -170,7 +170,7 @@ public final class MenuDialogHook {
                 });
 
         window.setCallback(proxy);
-        wrappedActivities.add(activity);
+        installedProxies.put(activity, proxy);
         Log.i(TAG, "Installed persistent Window.Callback long-press trigger on FbMainTabActivity");
     }
 
@@ -551,7 +551,7 @@ public final class MenuDialogHook {
 
         btnRestart.setOnClickListener(v -> {
             collectDraftFromUi.run();
-            configStore.save(draft);
+            configStore.saveSync(draft);
             mainDialog.dismiss();
             restartFacebook(activity);
         });

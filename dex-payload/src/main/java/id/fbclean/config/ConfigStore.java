@@ -15,10 +15,16 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Atomic internal config store + permissionless Android 13+ MediaStore backup to Documents/FBClean/config.json.
- * Startup auto-restore and fallback root sync are handled by the one-shot Zygisk Companion in preAppSpecialize.
+ * Disk fsync and MediaStore I/O run asynchronously on a dedicated serialized background thread so
+ * UI Save clicks never stall the main thread.
  */
 public final class ConfigStore {
     private static final String TAG = "FBClean";
@@ -27,10 +33,18 @@ public final class ConfigStore {
     private static final String PUBLIC_FILE_NAME = "config.json";
 
     private final Context appContext;
+    private final long hostVersionCode;
+    private final AtomicInteger generation = new AtomicInteger(1);
+    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "fbclean-io");
+        t.setDaemon(true);
+        return t;
+    });
     private volatile ModConfig currentConfig;
 
-    public ConfigStore(Context appContext, String restoredFromCompanionJson) {
+    public ConfigStore(Context appContext, String restoredFromCompanionJson, long hostVersionCode) {
         this.appContext = appContext.getApplicationContext();
+        this.hostVersionCode = hostVersionCode;
         this.currentConfig = loadInitial(restoredFromCompanionJson);
     }
 
@@ -38,22 +52,60 @@ public final class ConfigStore {
         return currentConfig;
     }
 
+    public int getGeneration() {
+        return generation.get();
+    }
+
+    /**
+     * Updates active in-memory config immediately and persists asynchronously off the UI thread.
+     */
     public synchronized void save(ModConfig config) {
         if (config == null) return;
-        ModConfig copy = config.copy();
-        String json = ConfigCodec.toJson(copy);
-        writeInternalAtomic(json);
+        ModConfig copy = prepareForSave(config);
+        final String json = ConfigCodec.toJson(copy);
+        final boolean doBackup = copy.autoBackup;
         this.currentConfig = copy;
-        if (copy.autoBackup) {
-            exportToMediaStore(json);
+        this.generation.incrementAndGet();
+
+        ioExecutor.execute(() -> {
+            writeInternalAtomic(json);
+            if (doBackup) {
+                exportToMediaStore(json);
+            }
+        });
+    }
+
+    /**
+     * Updates active config and blocks briefly until disk persistence completes (used before process restart).
+     */
+    public synchronized void saveSync(ModConfig config) {
+        if (config == null) return;
+        ModConfig copy = prepareForSave(config);
+        final String json = ConfigCodec.toJson(copy);
+        final boolean doBackup = copy.autoBackup;
+        this.currentConfig = copy;
+        this.generation.incrementAndGet();
+
+        Future<?> fut = ioExecutor.submit(() -> {
+            writeInternalAtomic(json);
+            if (doBackup) {
+                exportToMediaStore(json);
+            }
+        });
+        try {
+            fut.get(1500L, TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) {
         }
     }
 
     public synchronized String exportNow() {
-        String json = ConfigCodec.toJson(currentConfig);
-        writeInternalAtomic(json);
-        boolean ok = exportToMediaStore(json);
-        Log.i(TAG, "Exported config.json via MediaStore: " + (ok ? "OK" : "fallback-companion-next-start"));
+        ModConfig copy = prepareForSave(currentConfig);
+        final String json = ConfigCodec.toJson(copy);
+        ioExecutor.execute(() -> {
+            writeInternalAtomic(json);
+            boolean ok = exportToMediaStore(json);
+            Log.i(TAG, "Exported config.json via MediaStore: " + (ok ? "OK" : "fallback-companion-next-start"));
+        });
         return json;
     }
 
@@ -67,6 +119,14 @@ public final class ConfigStore {
         ModConfig def = ModConfig.defaults();
         save(def);
         return def;
+    }
+
+    private ModConfig prepareForSave(ModConfig config) {
+        ModConfig copy = config.copy();
+        if (hostVersionCode > 0L) {
+            copy.targetVersionCode = hostVersionCode;
+        }
+        return copy;
     }
 
     private ModConfig loadInitial(String restoredJson) {
@@ -85,7 +145,11 @@ public final class ConfigStore {
         if (restoredJson != null && !restoredJson.trim().isEmpty()) {
             try {
                 ModConfig restored = ConfigCodec.fromJson(restoredJson);
-                writeInternalAtomic(ConfigCodec.toJson(restored));
+                if (hostVersionCode > 0L) {
+                    restored.targetVersionCode = hostVersionCode;
+                }
+                final String outJson = ConfigCodec.toJson(restored);
+                ioExecutor.execute(() -> writeInternalAtomic(outJson));
                 Log.i(TAG, "Auto-restored config from Companion backup (" + restored.countEnabledAdToggles() + "/13 toggles)");
                 return restored;
             } catch (Throwable t) {
@@ -94,7 +158,11 @@ public final class ConfigStore {
         }
 
         ModConfig def = ModConfig.defaults();
-        writeInternalAtomic(ConfigCodec.toJson(def));
+        if (hostVersionCode > 0L) {
+            def.targetVersionCode = hostVersionCode;
+        }
+        final String defJson = ConfigCodec.toJson(def);
+        ioExecutor.execute(() -> writeInternalAtomic(defJson));
         Log.i(TAG, "Initialized default config (Basic Block preset)");
         return def;
     }

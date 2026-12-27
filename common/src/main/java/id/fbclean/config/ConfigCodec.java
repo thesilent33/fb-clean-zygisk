@@ -11,6 +11,9 @@ import java.util.Map;
  */
 public final class ConfigCodec {
 
+    public static final int MAX_JSON_LENGTH = 256 * 1024;
+    public static final int MAX_JSON_DEPTH = 16;
+
     private ConfigCodec() {}
 
     public static final class ConfigValidationException extends IllegalArgumentException {
@@ -106,6 +109,10 @@ public final class ConfigCodec {
                 throw new ConfigValidationException("'keyword_filters' must be a JSON array of strings");
             }
             List<?> rawList = (List<?>) kwObj;
+            if (rawList.size() > ModConfig.MAX_KEYWORDS) {
+                throw new ConfigValidationException(
+                        "'keyword_filters' exceeds maximum of " + ModConfig.MAX_KEYWORDS + " entries");
+            }
             List<String> keywords = new ArrayList<>(rawList.size());
             for (Object item : rawList) {
                 if (!(item instanceof String)) {
@@ -181,10 +188,19 @@ public final class ConfigCodec {
     public static final class SimpleJsonParser {
         private final String input;
         private int pos;
+        private int depth;
 
         public SimpleJsonParser(String input) {
+            if (input == null) {
+                throw new ConfigValidationException("JSON input is null");
+            }
+            if (input.length() > MAX_JSON_LENGTH) {
+                throw new ConfigValidationException(
+                        "JSON input exceeds maximum size of " + MAX_JSON_LENGTH + " bytes");
+            }
             this.input = input;
             this.pos = 0;
+            this.depth = 0;
         }
 
         public Object parse() {
@@ -219,54 +235,68 @@ public final class ConfigCodec {
         }
 
         private Map<String, Object> parseObject() {
-            expect('{');
-            Map<String, Object> map = new LinkedHashMap<>();
-            skipWhitespace();
-            if (peek('}')) {
-                pos++;
-                return map;
+            if (++depth > MAX_JSON_DEPTH) {
+                throw new ConfigValidationException("JSON nesting depth exceeds limit (" + MAX_JSON_DEPTH + ")");
             }
-            while (true) {
+            try {
+                expect('{');
+                Map<String, Object> map = new LinkedHashMap<>();
                 skipWhitespace();
-                if (!peek('"')) {
-                    throw new ConfigValidationException("Expected string key at index " + pos);
-                }
-                String key = parseString();
-                skipWhitespace();
-                expect(':');
-                Object value = parseValue();
-                map.put(key, value);
-                skipWhitespace();
-                if (peek(',')) {
-                    pos++;
-                } else if (peek('}')) {
+                if (peek('}')) {
                     pos++;
                     return map;
-                } else {
-                    throw new ConfigValidationException("Expected ',' or '}' at index " + pos);
                 }
+                while (true) {
+                    skipWhitespace();
+                    if (!peek('"')) {
+                        throw new ConfigValidationException("Expected string key at index " + pos);
+                    }
+                    String key = parseString();
+                    skipWhitespace();
+                    expect(':');
+                    Object value = parseValue();
+                    map.put(key, value);
+                    skipWhitespace();
+                    if (peek(',')) {
+                        pos++;
+                    } else if (peek('}')) {
+                        pos++;
+                        return map;
+                    } else {
+                        throw new ConfigValidationException("Expected ',' or '}' at index " + pos);
+                    }
+                }
+            } finally {
+                depth--;
             }
         }
 
         private List<Object> parseArray() {
-            expect('[');
-            List<Object> list = new ArrayList<>();
-            skipWhitespace();
-            if (peek(']')) {
-                pos++;
-                return list;
+            if (++depth > MAX_JSON_DEPTH) {
+                throw new ConfigValidationException("JSON nesting depth exceeds limit (" + MAX_JSON_DEPTH + ")");
             }
-            while (true) {
-                list.add(parseValue());
+            try {
+                expect('[');
+                List<Object> list = new ArrayList<>();
                 skipWhitespace();
-                if (peek(',')) {
-                    pos++;
-                } else if (peek(']')) {
+                if (peek(']')) {
                     pos++;
                     return list;
-                } else {
-                    throw new ConfigValidationException("Expected ',' or ']' at index " + pos);
                 }
+                while (true) {
+                    list.add(parseValue());
+                    skipWhitespace();
+                    if (peek(',')) {
+                        pos++;
+                    } else if (peek(']')) {
+                        pos++;
+                        return list;
+                    } else {
+                        throw new ConfigValidationException("Expected ',' or ']' at index " + pos);
+                    }
+                }
+            } finally {
+                depth--;
             }
         }
 

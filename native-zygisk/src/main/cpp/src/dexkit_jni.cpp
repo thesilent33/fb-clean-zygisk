@@ -1,5 +1,6 @@
 #include "include/fbclean_log.hpp"
 
+#include <algorithm>
 #include <dexkit.h>
 #include <fcntl.h>
 #include <jni.h>
@@ -14,7 +15,7 @@ namespace fbclean {
 namespace {
 
 bool isRawDexFile(const std::string &path) {
-    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return false;
     uint8_t magic[4] = {};
     ssize_t n = ::read(fd, magic, sizeof(magic));
@@ -38,6 +39,10 @@ std::vector<std::string> jstringArrayToVec(JNIEnv *env, jobjectArray arr) {
     out.reserve(static_cast<size_t>(len));
     for (jsize i = 0; i < len; ++i) {
         auto item = static_cast<jstring>(env->GetObjectArrayElement(arr, i));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            break;
+        }
         out.push_back(jstringToStd(env, item));
         if (item) env->DeleteLocalRef(item);
     }
@@ -51,6 +56,10 @@ std::vector<std::vector<std::string>> jstring2DArrayToVec(JNIEnv *env, jobjectAr
     out.reserve(static_cast<size_t>(len));
     for (jsize i = 0; i < len; ++i) {
         auto sub = static_cast<jobjectArray>(env->GetObjectArrayElement(arr, i));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            break;
+        }
         out.push_back(jstringArrayToVec(env, sub));
         if (sub) env->DeleteLocalRef(sub);
     }
@@ -79,12 +88,12 @@ void appendJsonEscaped(std::ostringstream &oss, const std::string &s) {
     oss << '"';
 }
 
-jstring JNICALL nativeScanDexPaths(JNIEnv *env, jclass /*clazz*/,
-                                   jobjectArray jPaths,
-                                   jobjectArray jClassKeys,
-                                   jobjectArray jClassStrings,
-                                   jobjectArray jMethodKeys,
-                                   jobjectArray jMethodStrings) {
+jbyteArray JNICALL nativeScanDexPaths(JNIEnv *env, jclass /*clazz*/,
+                                      jobjectArray jPaths,
+                                      jobjectArray jClassKeys,
+                                      jobjectArray jClassStrings,
+                                      jobjectArray jMethodKeys,
+                                      jobjectArray jMethodStrings) {
     auto paths = jstringArrayToVec(env, jPaths);
     auto classKeys = jstringArrayToVec(env, jClassKeys);
     auto classStrings = jstring2DArrayToVec(env, jClassStrings);
@@ -92,7 +101,9 @@ jstring JNICALL nativeScanDexPaths(JNIEnv *env, jclass /*clazz*/,
     auto methodStrings = jstring2DArrayToVec(env, jMethodStrings);
 
     dexkit::DexKit kit;
-    kit.SetThreadNum(4);
+    long nproc = ::sysconf(_SC_NPROCESSORS_ONLN);
+    int threads = static_cast<int>(std::clamp(nproc > 0 ? (nproc / 2) : 2L, 2L, 4L));
+    kit.SetThreadNum(threads);
 
     for (const auto &path : paths) {
         if (path.empty()) continue;
@@ -107,7 +118,8 @@ jstring JNICALL nativeScanDexPaths(JNIEnv *env, jclass /*clazz*/,
     }
 
     int dexNum = kit.GetDexNum();
-    LOGI("DexKit loaded %d DEX images from %zu candidate paths", dexNum, paths.size());
+    LOGI("DexKit loaded %d DEX images from %zu candidate paths (threads=%d)",
+         dexNum, paths.size(), threads);
 
     std::ostringstream oss;
     oss << "{\"scanned_dex_count\":" << dexNum << ",\"classes\":{";
@@ -149,7 +161,7 @@ jstring JNICALL nativeScanDexPaths(JNIEnv *env, jclass /*clazz*/,
                         size_t cap = 0;
                         for (const auto *cls : *entry->classes()) {
                             if (!cls || !cls->dex_descriptor()) continue;
-                            if (cap >= 25) break;  // cap per key for cache cleanliness
+                            if (cap >= 25) break;
                             if (!firstVal) oss << ',';
                             firstVal = false;
                             appendJsonEscaped(oss, cls->dex_descriptor()->str());
@@ -216,7 +228,15 @@ jstring JNICALL nativeScanDexPaths(JNIEnv *env, jclass /*clazz*/,
 
     oss << "}}";
     std::string json = oss.str();
-    return env->NewStringUTF(json.c_str());
+
+    // Return raw UTF-8 byte[] so arbitrary Unicode in DEX descriptors never aborts NewStringUTF.
+    auto len = static_cast<jsize>(json.size());
+    jbyteArray outArr = env->NewByteArray(len);
+    if (!outArr) return nullptr;
+    if (len > 0) {
+        env->SetByteArrayRegion(outArr, 0, len, reinterpret_cast<const jbyte *>(json.data()));
+    }
+    return outArr;
 }
 
 }  // namespace
@@ -225,7 +245,7 @@ extern "C" __attribute__((visibility("default")))
 bool fbclean_register_dexkit_natives(JNIEnv *env, jclass bridgeClass) {
     static const JNINativeMethod kMethods[] = {
         {"nativeScanDexPaths",
-         "([Ljava/lang/String;[Ljava/lang/String;[[Ljava/lang/String;[Ljava/lang/String;[[Ljava/lang/String;)Ljava/lang/String;",
+         "([Ljava/lang/String;[Ljava/lang/String;[[Ljava/lang/String;[Ljava/lang/String;[[Ljava/lang/String;)[B",
          reinterpret_cast<void *>(nativeScanDexPaths)},
     };
     return env->RegisterNatives(bridgeClass, kMethods,

@@ -3,14 +3,15 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace fbclean {
 
 /**
- * Lightweight ELF64 parser for Android 13+ (arm64-v8a) that resolves both exported (.dynsym),
+ * Lightweight ELF64 parser for Android 13+ (arm64-v8a) that resolves exported (.dynsym),
  * static (.symtab), and XZ-compressed MiniDebugInfo (.gnu_debugdata) symbols from loaded libraries.
+ * Uses a sorted vector for O(log N) exact and prefix symbol lookups with low heap footprint.
  */
 class ElfImg {
 public:
@@ -33,7 +34,7 @@ private:
     uintptr_t loadBase_ = 0;
     intptr_t loadBias_ = 0;
     std::string libPath_;
-    std::unordered_map<std::string, uintptr_t> symbols_;
+    std::vector<std::pair<std::string, uintptr_t>> symbols_;
 };
 
 }  // namespace fbclean

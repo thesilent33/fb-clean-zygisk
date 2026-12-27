@@ -12,6 +12,7 @@ import id.fbclean.hooks.AdFilterHooks;
 import id.fbclean.ui.MenuDialogHook;
 
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -42,15 +43,20 @@ public final class ModMain {
 
     /**
      * Called from postAppSpecialize right after RegisterNatives succeeds.
+     * Receives raw UTF-8 bytes so 4-byte UTF-8 emojis in keyword filters never crash JNI NewStringUTF.
      */
-    public static void bootstrap(String restoredConfigJson) {
-        pendingRestoredConfigJson = restoredConfigJson;
+    public static void bootstrap(byte[] restoredConfigUtf8) {
+        if (restoredConfigUtf8 != null && restoredConfigUtf8.length > 0) {
+            pendingRestoredConfigJson = new String(restoredConfigUtf8, StandardCharsets.UTF_8);
+        } else {
+            pendingRestoredConfigJson = null;
+        }
         try {
             Method callAppOnCreate = Instrumentation.class.getDeclaredMethod(
                     "callApplicationOnCreate", Application.class);
             Method backup = NativeBridge.hook(callAppOnCreate, (thiz, params, orig) -> {
                 // Execute FacebookApplication.onCreate() FIRST so dextricks finishes unpacking Superpack.
-                Object ret = orig.invoke(thiz, params);
+                Object ret = NativeBridge.invokeBackup(orig, thiz, params);
                 if (params != null && params.length > 0 && params[0] instanceof Application) {
                     onApplicationCreated((Application) params[0]);
                 }
@@ -74,11 +80,11 @@ public final class ModMain {
                 + " (CL=" + activeAppClassLoader.getClass().getName() + ")");
 
         try {
-            configStore = new ConfigStore(app, pendingRestoredConfigJson);
+            resolver = new DexTargetResolver(app);
+            configStore = new ConfigStore(app, pendingRestoredConfigJson, resolver.getVersionCode());
             pendingRestoredConfigJson = null;
 
-            resolver = new DexTargetResolver(app);
-            adHooks = new AdFilterHooks(configStore);
+            adHooks = new AdFilterHooks(configStore, resolver.getVersionCode());
 
             MenuDialogHook menuHook = new MenuDialogHook(
                     configStore,
@@ -97,16 +103,21 @@ public final class ModMain {
 
     private static void onMainTabActivityReady(Activity activity) {
         if (activity != null && activity.getClassLoader() != null) {
-            activeAppClassLoader = activity.getClassLoader();
-            Log.i(TAG, "Updated active ClassLoader from FbMainTabActivity: "
-                    + activeAppClassLoader.getClass().getName());
+            ClassLoader cl = activity.getClassLoader();
+            if (cl != activeAppClassLoader) {
+                activeAppClassLoader = cl;
+                Log.i(TAG, "Updated active ClassLoader from FbMainTabActivity: "
+                        + activeAppClassLoader.getClass().getName());
+            }
         }
         DexCacheSchema latest = resolver != null ? resolver.getLatestCache() : null;
-        if (latest == null || latest.scannedDexCount <= 1) {
-            Log.i(TAG, "Triggering post-FbMainTabActivity fallback DexKit scan");
-            triggerScanAsync(true);
-        } else if (adHooks != null && activeAppClassLoader != null) {
+        if (adHooks != null && activeAppClassLoader != null) {
+            // Install any available hooks immediately (non-obfuscated + cached targets)
             adHooks.onTargetsResolved(activeAppClassLoader, latest);
+        }
+        if (latest == null || latest.scannedDexCount <= 1) {
+            Log.i(TAG, "Triggering post-FbMainTabActivity DexKit scan");
+            triggerScanAsync(latest != null && latest.scannedDexCount <= 1);
         }
     }
 

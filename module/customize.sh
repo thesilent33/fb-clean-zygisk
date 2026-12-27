@@ -3,7 +3,7 @@
 SKIPUNZIP=0
 
 ui_print "***********************************************"
-ui_print "  FB Clean (Zygisk Ad & Feed Blocker) v1.0.0   "
+ui_print "  FB Clean (Zygisk Ad & Feed Blocker) v1.1.0   "
 ui_print "  Target: Official Facebook arm64-v8a (API 33+)"
 ui_print "***********************************************"
 

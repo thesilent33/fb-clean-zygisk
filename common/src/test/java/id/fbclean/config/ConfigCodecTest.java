@@ -75,4 +75,39 @@ class ConfigCodecTest {
         ModConfig cfg = ConfigCodec.fromJson(json);
         assertEquals(List.of("Ads"), cfg.keywordFilters);
     }
+
+    @Test
+    void preservesFourByteEmojiKeywords() {
+        ModConfig original = ModConfig.defaults();
+        original.setKeywordFilters(Arrays.asList("🔥 promo", "🎰 slot"));
+        ModConfig restored = ConfigCodec.fromJson(ConfigCodec.toJson(original));
+        assertEquals(original, restored);
+        assertEquals(Arrays.asList("🔥 promo", "🎰 slot"), restored.keywordFilters);
+    }
+
+    @Test
+    void rejectsExcessiveJsonDepthAndOversizedInput() {
+        StringBuilder deep = new StringBuilder();
+        for (int i = 0; i < 32; i++) deep.append("{\"a\":");
+        deep.append("1");
+        for (int i = 0; i < 32; i++) deep.append("}");
+        assertThrows(ConfigCodec.ConfigValidationException.class, () -> ConfigCodec.fromJson(deep.toString()));
+
+        StringBuilder huge = new StringBuilder(ConfigCodec.MAX_JSON_LENGTH + 64);
+        huge.append("{\"keyword_filters\":[\"");
+        for (int i = 0; i < ConfigCodec.MAX_JSON_LENGTH + 16; i++) huge.append('a');
+        huge.append("\"]}");
+        assertThrows(ConfigCodec.ConfigValidationException.class, () -> ConfigCodec.fromJson(huge.toString()));
+    }
+
+    @Test
+    void rejectsExcessiveKeywordCount() {
+        StringBuilder sb = new StringBuilder("{\"keyword_filters\":[");
+        for (int i = 0; i < ModConfig.MAX_KEYWORDS + 5; i++) {
+            if (i > 0) sb.append(',');
+            sb.append("\"kw").append(i).append('"');
+        }
+        sb.append("]}");
+        assertThrows(ConfigCodec.ConfigValidationException.class, () -> ConfigCodec.fromJson(sb.toString()));
+    }
 }

@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 
 /**
@@ -13,6 +14,8 @@ import java.util.Objects;
 public final class ModConfig {
     public static final int SCHEMA_VERSION = 1;
     public static final long DEFAULT_TARGET_VERSION_CODE = 708120002L;
+    public static final int MAX_KEYWORDS = 200;
+    public static final int MAX_KEYWORD_LENGTH = 128;
 
     public int schemaVersion = SCHEMA_VERSION;
     public long targetVersionCode = DEFAULT_TARGET_VERSION_CODE;
@@ -36,6 +39,9 @@ public final class ModConfig {
 
     public List<String> keywordFilters = new ArrayList<>();
     public boolean autoBackup = true;
+
+    // Precomputed lowercase keywords for zero-allocation hot-path matching
+    private String[] lowerKeywordFilters = new String[0];
 
     public static ModConfig defaults() {
         ModConfig cfg = new ModConfig();
@@ -81,16 +87,58 @@ public final class ModConfig {
             for (String item : raw) {
                 if (item == null) continue;
                 String trimmed = item.trim();
-                if (!trimmed.isEmpty()) {
-                    cleaned.add(trimmed);
+                if (trimmed.isEmpty()) continue;
+                if (trimmed.length() > MAX_KEYWORD_LENGTH) {
+                    trimmed = trimmed.substring(0, MAX_KEYWORD_LENGTH);
                 }
+                cleaned.add(trimmed);
+                if (cleaned.size() >= MAX_KEYWORDS) break;
             }
         }
         this.keywordFilters = new ArrayList<>(cleaned);
+        rebuildLowerKeywords();
+    }
+
+    public String[] getLowerKeywordFilters() {
+        if (lowerKeywordFilters.length != keywordFilters.size()) {
+            rebuildLowerKeywords();
+        }
+        return lowerKeywordFilters;
+    }
+
+    private void rebuildLowerKeywords() {
+        int n = keywordFilters.size();
+        if (n == 0) {
+            lowerKeywordFilters = new String[0];
+            return;
+        }
+        String[] arr = new String[n];
+        for (int i = 0; i < n; i++) {
+            String k = keywordFilters.get(i);
+            arr[i] = k != null ? k.toLowerCase(Locale.ROOT) : "";
+        }
+        lowerKeywordFilters = arr;
     }
 
     public List<String> getKeywordFiltersView() {
         return Collections.unmodifiableList(keywordFilters);
+    }
+
+    public boolean hasAnyActiveRule() {
+        return blockSponsoredPosts
+                || blockPromotedPosts
+                || blockSuggestedPosts
+                || blockAffiliateCards
+                || blockReelsInFeed
+                || blockStoriesInFeed
+                || blockTopStoriesHeader
+                || blockGroupPosts
+                || blockPymk
+                || blockMarketplaceAds
+                || blockProfileSponsored
+                || blockSearchSponsored
+                || blockReelsAds
+                || !keywordFilters.isEmpty();
     }
 
     public int countEnabledAdToggles() {
@@ -130,6 +178,7 @@ public final class ModConfig {
         c.blockReelsAds = this.blockReelsAds;
         c.keywordFilters = new ArrayList<>(this.keywordFilters);
         c.autoBackup = this.autoBackup;
+        c.rebuildLowerKeywords();
         return c;
     }
 

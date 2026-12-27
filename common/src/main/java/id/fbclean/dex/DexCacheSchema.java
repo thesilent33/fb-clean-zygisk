@@ -2,6 +2,7 @@ package id.fbclean.dex;
 
 import id.fbclean.config.ConfigCodec;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -10,7 +11,7 @@ import java.util.Map;
  * Serializable cache of DexKit-resolved class and method descriptors per Facebook versionCode.
  */
 public final class DexCacheSchema {
-    public static final int CACHE_SCHEMA_VERSION = 1;
+    public static final int CACHE_SCHEMA_VERSION = 2;
 
     public int cacheSchemaVersion = CACHE_SCHEMA_VERSION;
     public long versionCode;
@@ -18,6 +19,45 @@ public final class DexCacheSchema {
     public long scanTimeMs;
     public Map<String, List<String>> classes = new LinkedHashMap<>();
     public Map<String, List<String>> methods = new LinkedHashMap<>();
+
+    public List<String> getClasses(String key) {
+        List<String> list = classes.get(key);
+        return list != null ? list : Collections.emptyList();
+    }
+
+    public List<String> getMethods(String key) {
+        List<String> list = methods.get(key);
+        return list != null ? list : Collections.emptyList();
+    }
+
+    /**
+     * Converts a DEX type descriptor (e.g. "LX/01bC;") into a Java binary class name ("X.01bC").
+     */
+    public static String descriptorToClassName(String descriptor) {
+        if (descriptor == null) return null;
+        String d = descriptor.trim();
+        if (d.length() >= 3 && d.charAt(0) == 'L' && d.charAt(d.length() - 1) == ';') {
+            return d.substring(1, d.length() - 1).replace('/', '.');
+        }
+        return d.isEmpty() ? null : d.replace('/', '.');
+    }
+
+    /**
+     * Parses a DexKit method descriptor (e.g. "LX/01bC;->A0K(Lcom/facebook/...)Z")
+     * into [className, methodName, protoSignature], or null if malformed.
+     */
+    public static String[] parseMethodDescriptor(String methodDesc) {
+        if (methodDesc == null) return null;
+        int arrow = methodDesc.indexOf("->");
+        if (arrow <= 0) return null;
+        int paren = methodDesc.indexOf('(', arrow + 2);
+        if (paren <= arrow + 2) return null;
+        String clsName = descriptorToClassName(methodDesc.substring(0, arrow));
+        String methodName = methodDesc.substring(arrow + 2, paren);
+        String proto = methodDesc.substring(paren);
+        if (clsName == null || methodName.isEmpty()) return null;
+        return new String[]{clsName, methodName, proto};
+    }
 
     public String toJson() {
         StringBuilder sb = new StringBuilder(1024);
